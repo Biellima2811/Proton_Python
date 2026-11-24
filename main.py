@@ -6,7 +6,7 @@ from views.main_view import MainView
 from models.usuario import Usuario
 def iniciar_sistema():
     # 1. Cria a janela principal escondida do Tkinter
-    root = ThemedTk(theme='arc')
+    root = ThemedTk(theme='vista')
     
     # =========================================================
     # MODO DE DESENVOLVIMENTO (Ativo: Pula o Login)
