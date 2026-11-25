@@ -276,17 +276,22 @@ class MainView:
     def abrir_compartilhados(self):
         self.limpar_area_central()
 
-        ttk.Label(self.area_central, text='Módulo: Clientes Compartilhados', 
-                  style='Titulo.TLabel').grid(row=0, column=0, sticky='nw', pady=(0,15))
+        ttk.Label(self.area_central, text='Módulo: Clientes Compartilhados',
+                  style='Titulo.TLabel').grid(row=0, column=0, sticky='nw', pady=(0, 15))
 
         frame_ferramentas = tk.Frame(self.area_central, bg='#f8f9fa')
-        frame_ferramentas.grid(row=1, column=0, sticky='ew', pady=(0,10))
+        frame_ferramentas.grid(row=1, column=0, sticky='ew', pady=(0, 10))
 
         self.var_pesquisa_compartilhado = tk.StringVar()
-        ent_pesquisa_compartilhado = ttk.Entry(frame_ferramentas, textvariable=self.var_pesquisa_com, width=50, font='Segoe UI 11')
-        ent_pesquisa_compartilhado.grid(row=0, column=0, padx=(0,10))
+        ent_pesquisa_compartilhado = ttk.Entry(
+            frame_ferramentas,
+            textvariable=self.var_pesquisa_compartilhado,
+            width=50,
+            font=("Segoe UI", 11)
+        )
+        ent_pesquisa_compartilhado.grid(row=0, column=0, padx=(0, 10))
 
-        texto_dica_compartilhado = 'Pesquise pro Razão Social, CNPJ/CPF...'
+        texto_dica_compartilhado = 'Pesquise por Razão Social, CNPJ/CPF...'
         ent_pesquisa_compartilhado.insert(0, texto_dica_compartilhado)
         ent_pesquisa_compartilhado.config(foreground='gray')
 
@@ -302,20 +307,20 @@ class MainView:
 
         ent_pesquisa_compartilhado.bind('<FocusIn>', on_focus_in_comp)
         ent_pesquisa_compartilhado.bind('<FocusOut>', on_focus_out_comp)
-        ent_pesquisa_compartilhado.bind('<KeyRelease>', lambda e: self.buscar_compartilhado())
+        ent_pesquisa_compartilhado.bind('<KeyRelease>', lambda e: self.buscar_compartilhados())
 
-        btn_buscar_comp = ttk.Button(frame_ferramentas, text="🔍 Buscar", command=self.buscar_compartilhado)
+        btn_buscar_comp = ttk.Button(frame_ferramentas, text="🔍 Buscar", command=self.buscar_compartilhados)
         btn_buscar_comp.grid(row=0, column=1, padx=(0, 20))
-        
+
         btn_novo_comp = ttk.Button(frame_ferramentas, text="+ Cadastrar Novo", command=self.novo_compartilhado)
         btn_novo_comp.grid(row=0, column=2, padx=5)
-        
+
         btn_detalhes_comp = ttk.Button(frame_ferramentas, text="Detalhar Cliente", command=self.detalhar_compartilhado)
         btn_detalhes_comp.grid(row=0, column=3, padx=5)
-        
+
         btn_editar_comp = ttk.Button(frame_ferramentas, text="Editar Dados", command=self.editar_compartilhado)
         btn_editar_comp.grid(row=0, column=4, padx=5)
-        
+
         btn_excluir_comp = tk.Button(frame_ferramentas, text="Deletar", bg="#dc3545", fg="white", relief="flat", command=self.deletar_compartilhado)
         btn_excluir_comp.grid(row=0, column=5, padx=5, ipady=3, ipadx=5)
 
@@ -323,7 +328,7 @@ class MainView:
         self.tabela_compartilhado = ttk.Treeview(self.area_central, columns=colunas_compartilhado, show='headings', selectmode='browse')
         self.tabela_compartilhado.grid(row=2, column=0, sticky='nsew')
 
-        larguras_colunas_compartilhado = [50, 300, 150, 100, 60, 120, 50, 100]
+        larguras_colunas_compartilhado = [50, 300, 150, 100, 120, 60, 100]
         for i, col in enumerate(colunas_compartilhado):
             self.tabela_compartilhado.heading(col, text=col)
             self.tabela_compartilhado.column(col, width=larguras_colunas_compartilhado[i], anchor='center')
@@ -349,12 +354,13 @@ class MainView:
             lista_clientes = dao.listar_todos()
             for clientes in lista_clientes:
                 self.tabela_compartilhado.insert('', 'end', values=(
-                    clientes.id, clientes.razao_social, clientes.cpf_cnpj, clientes.tipo_nuvem, clientes.pod, clientes.status
+                    clientes.id, clientes.razao_social, clientes.cpf_cnpj,
+                    clientes.mercado, clientes.tipo_nuvem, clientes.pod, clientes.status
                 ))
         except Exception as e:
             from util.logger import LoggerAuditoria
             LoggerAuditoria.erro(f'Erro ao carregar tabela de clientes compartilhados: {e}')
-            messagebox.showerror('Erro', 'Não foi possivel carregas os dados de clientes compartilhados na tabela.')
+            messagebox.showerror('Erro', 'Não foi possível carregar os dados de clientes compartilhados na tabela.')
 
     def buscar_compartilhados(self):
         termo = self.var_pesquisa_compartilhado.get().strip()
@@ -371,32 +377,48 @@ class MainView:
                 dao = ClienteCompartilhadoDAO()
                 lista_clientes = dao.buscar_por_termo(termo)
                 for c in lista_clientes:
-                    self.tabela_comp.insert("", "end", values=(
+                    self.tabela_compartilhado.insert("", "end", values=(
                         c.id, c.razao_social, c.cpf_cnpj, c.mercado, c.tipo_nuvem, c.pod, c.status
                     ))
-
             except Exception as e:
-                messagebox.showerror('Erro', f'Erro na Pesquesia: \n{e}')
+                messagebox.showerror('Erro', f'Erro na pesquisa:\n{e}')
 
     def novo_compartilhado(self):
-        messagebox.showinfo("Em Breve", "O formulário de Clientes Compartilhados será implementado na Etapa 4!")
-        
+        from views.form_compartilhado_view import FormCompartilhadoView
+        FormCompartilhadoView(self.root, tabela_atualizacao=self.carregar_tabela_compartilhados)
+
     def detalhar_compartilhado(self):
-        messagebox.showinfo("Em Breve", "A visualização de Detalhes será implementada na Etapa 4!")
+        selecionado = self.tabela_compartilhado.selection()
+        if not selecionado:
+            messagebox.showwarning("Aviso", "Selecione um cliente na tabela para detalhar.")
+            return
+        item = self.tabela_compartilhado.item(selecionado)
+        id_cliente = item['values'][0]
+
+        from views.form_compartilhado_view import FormCompartilhadoView
+        FormCompartilhadoView(self.root, tabela_atualizacao=None, cliente_id=id_cliente, somente_leitura=True)
 
     def editar_compartilhado(self):
-        messagebox.showinfo("Em Breve", "A Edição de Compartilhados será implementada na Etapa 4!")
+        selecionado = self.tabela_compartilhado.selection()
+        if not selecionado:
+            messagebox.showwarning("Aviso", "Selecione um cliente na tabela para editar.")
+            return
+        item = self.tabela_compartilhado.item(selecionado)
+        id_cliente = item['values'][0]
+
+        from views.form_compartilhado_view import FormCompartilhadoView
+        FormCompartilhadoView(self.root, tabela_atualizacao=self.carregar_tabela_compartilhados, cliente_id=id_cliente)
 
     def deletar_compartilhado(self):
-        selecionado = self.tabela_comp.selection()
+        selecionado = self.tabela_compartilhado.selection()
         if not selecionado:
             messagebox.showwarning("Aviso", "Selecione um cliente na tabela para deletar.")
             return
-                     
-        item = self.tabela_comp.item(selecionado)
+
+        item = self.tabela_compartilhado.item(selecionado)
         id_cliente = item['values'][0]
         nome_cliente = item['values'][1]
-                 
+
         if messagebox.askyesno("Confirmar Exclusão", f"Tem a certeza que deseja excluir o cliente '{nome_cliente}'?\n\nIsto apagará permanentemente todos os bancos, usuários e integrações associadas a ele."):
             from dao.cliente_compartilhado_dao import ClienteCompartilhadoDAO
             try:

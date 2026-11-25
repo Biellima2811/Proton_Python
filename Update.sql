@@ -299,7 +299,34 @@ ON CONFLICT (email) DO NOTHING;
 -- JOIN clientes_dedicados AS c ON c.id = s.cliente_id
 -- ORDER BY c.cliente, s.id;
 
+-- Correções:
+--DO $$
+--BEGIN
+--    -- 1. Adiciona a coluna mercado se não existir
+--    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='mercado') THEN
+--        ALTER TABLE clientes_compartilhados ADD COLUMN mercado VARCHAR(150);
+--    END IF;
+--
+--   -- 2. Renomeia razao_cnpj_antigos -> razao_social_antigos
+--    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='razao_cnpj_antigos') THEN
+--        ALTER TABLE clientes_compartilhados RENAME COLUMN razao_cnpj_antigos TO razao_social_antigos;
+--    END IF;
+--
+--    -- 3. Renomeia usuarios -> qnt_usuarios
+--    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='usuarios') THEN
+--        ALTER TABLE clientes_compartilhados RENAME COLUMN usuarios TO qnt_usuarios;
+--    END IF;
+--
+--   -- 4. Renomeia banco -> tipo_de_banco
+--    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='banco') THEN
+--        ALTER TABLE clientes_compartilhados RENAME COLUMN banco TO tipo_de_banco;
+--    END IF;
 
+--    -- 5. Garante que a coluna email existe
+--    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='email') THEN
+--        ALTER TABLE clientes_compartilhados ADD COLUMN email VARCHAR(150);
+--    END IF;
+-- END $$;
 -- ============================================================================
 -- 15. MIGRACOES OPCIONAIS PARA BANCOS JA EXISTENTES
 -- ATENCAO: revise cada comando antes de executar.
