@@ -16,8 +16,11 @@ class MainView:
             
         self.estilos = ttk.Style()
         self.estilos.configure("Menu.TButton", font=("Segoe UI", 11, "bold"), padding=10)
-        self.estilos.configure("Titulo.TLabel", font=("Segoe UI", 22, "bold"), background="#f4f6f9", foreground="#212529")
-        
+        self.estilos.configure("Titulo.TLabel", font=("Segoe UI", 22, "bold"), background="#f4f6f9", foreground=self.cinza_carvao)
+
+        # Cores padronizada
+        self.branco_gelo = '#f8f9fa'
+        self.cinza_carvao = '#212529'
         self.construir_interface()
 
     def construir_interface(self):
@@ -43,7 +46,7 @@ class MainView:
         btn_sair.grid(row=0, column=3, padx=(20, 20), pady=5, sticky='e')
 
         # 2. CORPO (Menu Lateral e Área Central)
-        frame_corpo = tk.Frame(self.root, bg='#f8f9fa')
+        frame_corpo = tk.Frame(self.root, bg=self.branco_gelo)
         frame_corpo.grid(row=1, column=0, sticky='nsew')
         frame_corpo.rowconfigure(0, weight=1)
         frame_corpo.columnconfigure(0, weight=0, minsize=240)
@@ -65,7 +68,7 @@ class MainView:
         self.criar_botao_menu(frame_menu, 'Configurações', 6, self.abrir_configuracoes)
 
         # --- ÁREA CENTRAL (Content) ---
-        self.area_central = tk.Frame(frame_corpo, bg='#f8f9fa')
+        self.area_central = tk.Frame(frame_corpo, bg=self.branco_gelo)
         self.area_central.grid(row=0, column=1, sticky='nsew', padx=30, pady=30)
         self.area_central.rowconfigure(0, weight=1)
         self.area_central.columnconfigure(0, weight=1)
@@ -90,7 +93,7 @@ class MainView:
         
         ttk.Label(self.area_central, text="Módulo: Clientes Dedicados", style="Titulo.TLabel").grid(row=0, column=0, sticky="nw", pady=(0, 15))
         
-        frame_ferramentas = tk.Frame(self.area_central, bg='#f8f9fa')
+        frame_ferramentas = tk.Frame(self.area_central, bg=self.branco_gelo)
         frame_ferramentas.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         
         self.var_pesquisa = tk.StringVar()
@@ -174,10 +177,38 @@ class MainView:
     def abrir_compartilhados(self):
         self.limpar_area_central()
         ttk.Label(self.area_central, text="Módulo: Clientes Compartilhados", style="Titulo.TLabel").grid(row=0, column=0, sticky="nw")
-        
+    
+    # ==========================================================
+    # MÓDULO: GESTÃO FORTESRH
+    # ==========================================================
     def abrir_fortesrh(self):
         self.limpar_area_central()
-        ttk.Label(self.area_central, text="Módulo: FortesRH", style="Titulo.TLabel").grid(row=0, column=0, sticky="nw")
+        ttk.Label(self.area_central, text="Módulo: FortesRH", style="Titulo.TLabel").grid(row=0, column=0, sticky="nw", pady=(0,15))
+
+        frame_ferramentas = tk.Frame(self.area_central, bg=self.branco_gelo)
+        frame_ferramentas.grid(row=1, column=0, sticky='ew', pady=(0,10))
+
+        # Seletor de Ambiente (Dedicado / Compartilhado)
+        tk.Label(frame_ferramentas,
+                 text='Ambiente: ',
+                 font=('Segoe UI', 10, 'bold'),
+                 bg=self.branco_gelo, fg=self.cinza_carvao).grid(
+                     row=0, column=0, padx=(0,5)
+                 )
+        self.var_ambiente_rh = tk.StringVar(value='Dedicado')
+        cb_ambiente_rh = ttk.Combobox(
+            frame_ferramentas,
+            textvariable=self.var_ambiente_rh,
+            values=['Dedicado', 'Compartilhado'],
+            state='readonly',
+            width=15,
+            font=('Segoe UI', 10)
+        )
+
+        cb_ambiente_rh.grid(row=0, column=1, padx=(0,15))
+        cb_ambiente_rh.bind("<<ComboboxSelected>>", lambda e: self.reconstruir_tabela_fortesrh())
+
+        # Barra de pesquisa
         
     def abrir_cancelamentos(self):
         self.limpar_area_central()
@@ -279,7 +310,7 @@ class MainView:
         ttk.Label(self.area_central, text='Módulo: Clientes Compartilhados',
                   style='Titulo.TLabel').grid(row=0, column=0, sticky='nw', pady=(0, 15))
 
-        frame_ferramentas = tk.Frame(self.area_central, bg='#f8f9fa')
+        frame_ferramentas = tk.Frame(self.area_central, bg=self.branco_gelo)
         frame_ferramentas.grid(row=1, column=0, sticky='ew', pady=(0, 10))
 
         self.var_pesquisa_compartilhado = tk.StringVar()
