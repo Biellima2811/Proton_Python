@@ -100,11 +100,11 @@ class FormFortesRHView:
                  bg=self.branco, fg='#212529').grid(row=0, column=0, sticky='w', padx=20, pady=(15, 10))
 
         # Área dos campos
-        self.frame_campos = tk.LabelFrame(frame_bg, bg=self.branco, text='Cadastramento')
+        self.frame_campos = tk.Frame(frame_bg, bg=self.branco)
         self.frame_campos.grid(row=1, column=0, sticky='nsew', padx=20, pady=5)
 
         if self.tipo_ambiente.lower() == 'dedicado':
-            self.construir_campos_amb_dedicados()
+            self.construir_campos_amb_dedicado()
         else:
             self.construir_campos_amb_compartilhado()
 
@@ -137,7 +137,7 @@ class FormFortesRHView:
         )
         self.btn_salvar.grid(row=0, column=1, ipadx=15, ipady=5)
 
-    def criar_campo_data(self, pai, linha, coluna):
+    def criar_campo_data(self, pai, row, col):
         """Cria um DateEntry (calendário) somente seleção ou Entry como fallback."""
         if TEM_TKCALENDAR:
             campo = DateEntry(
@@ -153,13 +153,13 @@ class FormFortesRHView:
         else:
             campo = ttk.Entry(pai, textvariable=self.v_data_criacao, font=self.fonte_normal)
 
-        campo.grid(row=linha, column=coluna, sticky='ew', padx=5, ipady=3)
+        campo.grid(row=row, column=col, sticky='ew', padx=5, ipady=3)
         return campo
 
     # ==========================================
     # CAMPOS: FORTESRH DEDICADO
     # ==========================================
-    def construir_campos_dedicado(self):
+    def construir_campos_amb_dedicado(self):
         self.frame_campos.columnconfigure(0, weight=1)
         self.frame_campos.columnconfigure(1, weight=1)
 
@@ -220,7 +220,7 @@ class FormFortesRHView:
     # ==========================================
     # CAMPOS: FORTESRH COMPARTILHADO
     # ==========================================
-    def construir_campos_compartilhado(self):
+    def construir_campos_amb_compartilhado(self):
         self.frame_campos.columnconfigure(0, weight=1)
         self.frame_campos.columnconfigure(1, weight=1)
 
@@ -317,10 +317,14 @@ class FormFortesRHView:
         self.btn_cancelar.config(text='Fechar')
 
         for child in self.frame_campos.winfo_children():
-            try:
-                child.config(state='disabled')
-            except tk.TclError:
-                pass
+            if isinstance(child, (tk.Entry, ttk.Entry)) and not isinstance(child, ttk.Combobox):
+                # Permite selecionar e copiar, mas bloqueia edição
+                child.config(state='readonly')
+            else:
+                try:
+                    child.config(state='disabled')
+                except tk.TclError:
+                    pass
 
     def salvar_registro(self):
         cliente = self.v_cliente.get().strip()
@@ -439,15 +443,26 @@ class FormFortesRHView:
     def mostrar_menu_contexto(self, event):
         self.widget_atual = event.widget
         self.widget_atual.focus()
+
+        # No modo somente leitura, desativa Recortar e Colar, mas mantém Copiar ativo
+        estado_edicao = 'disabled' if self.somente_leitura else 'normal'
+        self.menu_contexto.entryconfig('Recortar', state=estado_edicao)
+        self.menu_contexto.entryconfig('Colar', state=estado_edicao)
+
         self.menu_contexto.tk_popup(event.x_root, event.y_root)
 
     def copiar_texto(self):
         try:
             texto = self.widget_atual.selection_get()
+        except tk.TclError:
+            try:
+                texto = self.widget_atual.get()
+            except Exception:
+                return
+        if texto:
             self.janela.clipboard_clear()
             self.janela.clipboard_append(texto)
-        except tk.TclError:
-            pass
+
 
     def colar_texto(self):
         try:

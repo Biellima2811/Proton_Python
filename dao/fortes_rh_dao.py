@@ -61,7 +61,7 @@ class FortesRHDAO:
                 cursor = conexao.cursor()
                 cursor.execute(comando_sql, (tipo_ambiente,))
                 for linha in cursor.fetchall():
-                    list.append(self._montar_objeto(linha))
+                    lista.append(self._montar_objeto(linha))
                 cursor.close()
             except Exception as e:
                 LoggerAuditoria.erro(f'Ocorreu um erro ao listar FortesRH - Ambiente: {tipo_ambiente}:\nlog: {e}')

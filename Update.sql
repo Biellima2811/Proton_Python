@@ -1,13 +1,13 @@
 -- ============================================================================
 -- PROTON ERP - ESTRUTURA DO BANCO DE DADOS
--- Versao organizada a partir do script enviado
+-- Versao atualizada e consolidada
 -- Banco: PostgreSQL
 -- ============================================================================
 -- IMPORTANTE:
--- 1. Este arquivo cria a estrutura principal e insere os dados iniciais.
--- 2. CREATE TABLE IF NOT EXISTS nao altera tabelas que ja existem.
---    Em bancos existentes, revise e execute as migracoes da secao 12.
--- 3. Comandos de exclusao/limpeza foram deixados comentados na secao 13.
+-- 1. Este arquivo cria a estrutura principal, insere os dados iniciais e aplica
+--    as migracoes seguras automaticamente em bancos ja existentes (Secao 15).
+-- 2. CREATE TABLE IF NOT EXISTS nao sobrescreve tabelas existentes.
+-- 3. Comandos de exclusao/limpeza foram mantidos comentados na Secao 17.
 -- 4. Nao armazene senhas em texto puro em ambiente de producao.
 --    Os valores de seed abaixo foram preservados do script original e devem
 --    ser substituidos por hashes gerados pela aplicacao.
@@ -86,26 +86,27 @@ CREATE TABLE IF NOT EXISTS bancos_dedicados (
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS clientes_compartilhados (
-    id                  SERIAL PRIMARY KEY,
-    tipo_nuvem          VARCHAR(255),
-    pod                 INTEGER,
-    data_criacao        DATE DEFAULT CURRENT_DATE,
-    razao_social        VARCHAR(255) NOT NULL,
-    cpf_cnpj            VARCHAR(255),
-    razao_cnpj_antigos  VARCHAR(255),
-    cod_ag              VARCHAR(255),
-    pasta_rede          VARCHAR(150),
-    contato             VARCHAR(100),
-    usuarios            INTEGER,
-    origem              VARCHAR(100),
-    telefone            VARCHAR(255),
-    email               VARCHAR(150),
-    sistemas            VARCHAR(255),
-    status              VARCHAR(255),
-    banco               VARCHAR(255),
-    criado_por          VARCHAR(255),
-    hora_criacao        TIME DEFAULT CURRENT_TIME,
-    valor_seguro        VARCHAR(100) DEFAULT 'N/A'
+    id                      SERIAL PRIMARY KEY,
+    mercado                 VARCHAR(150),
+    tipo_nuvem              VARCHAR(255),
+    pod                     INTEGER,
+    data_criacao            DATE DEFAULT CURRENT_DATE,
+    razao_social            VARCHAR(255) NOT NULL,
+    cpf_cnpj                VARCHAR(255),
+    razao_social_antigos    VARCHAR(255),
+    cod_ag                  VARCHAR(255),
+    pasta_rede              VARCHAR(150),
+    contato                 VARCHAR(100),
+    qnt_usuarios            INTEGER DEFAULT 0,
+    origem                  VARCHAR(100),
+    telefone                VARCHAR(255),
+    email                   VARCHAR(150),
+    sistemas                VARCHAR(255),
+    status                  VARCHAR(255),
+    tipo_de_banco           VARCHAR(255),
+    criado_por              VARCHAR(255),
+    hora_criacao            TIME DEFAULT CURRENT_TIME,
+    valor_seguro            VARCHAR(100) DEFAULT 'N/A'
 );
 
 
@@ -178,15 +179,30 @@ CREATE TABLE IF NOT EXISTS fortesrh (
 
 CREATE TABLE IF NOT EXISTS clientes_cancelados (
     id                      SERIAL PRIMARY KEY,
+    mercado                 VARCHAR(100),
     tipo_nuvem              VARCHAR(50),
-    pod                     INTEGER,
+    pod                     INTEGER DEFAULT 0,
     data_criacao            DATE DEFAULT CURRENT_DATE,
     cliente_razao           VARCHAR(255) NOT NULL,
+    cnpj_cpf                VARCHAR(50),
+    razao_social_antiga     VARCHAR(255),
+    cod_ag                  VARCHAR(100),
+    pasta_rede              VARCHAR(255),
+    contato                 VARCHAR(150),
+    qnt_usuarios            INTEGER DEFAULT 0,
+    origem                  VARCHAR(100),
+    telefone                VARCHAR(100),
+    email                   VARCHAR(150),
+    sistemas                VARCHAR(255),
+    status                  VARCHAR(100),
     status_antigo           VARCHAR(50),
+    tipo_banco              VARCHAR(100),
     inicio_cancelamento     DATE,
     final_cancelamento      DATE,
     chamado                 VARCHAR(100),
+    caminho_banco           VARCHAR(255),
     tecnico_responsavel     VARCHAR(255),
+    status_cancelamento     VARCHAR(100),
     criado_por              VARCHAR(255),
     hora_criacao            TIME DEFAULT CURRENT_TIME
 );
@@ -299,69 +315,88 @@ ON CONFLICT (email) DO NOTHING;
 -- JOIN clientes_dedicados AS c ON c.id = s.cliente_id
 -- ORDER BY c.cliente, s.id;
 
--- Correções:
---DO $$
---BEGIN
---    -- 1. Adiciona a coluna mercado se não existir
---    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='mercado') THEN
---        ALTER TABLE clientes_compartilhados ADD COLUMN mercado VARCHAR(150);
---    END IF;
---
---   -- 2. Renomeia razao_cnpj_antigos -> razao_social_antigos
---    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='razao_cnpj_antigos') THEN
---        ALTER TABLE clientes_compartilhados RENAME COLUMN razao_cnpj_antigos TO razao_social_antigos;
---    END IF;
---
---    -- 3. Renomeia usuarios -> qnt_usuarios
---    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='usuarios') THEN
---        ALTER TABLE clientes_compartilhados RENAME COLUMN usuarios TO qnt_usuarios;
---    END IF;
---
---   -- 4. Renomeia banco -> tipo_de_banco
---    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='banco') THEN
---        ALTER TABLE clientes_compartilhados RENAME COLUMN banco TO tipo_de_banco;
---    END IF;
 
---    -- 5. Garante que a coluna email existe
---    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='email') THEN
---        ALTER TABLE clientes_compartilhados ADD COLUMN email VARCHAR(150);
---    END IF;
--- END $$;
 -- ============================================================================
--- 15. MIGRACOES OPCIONAIS PARA BANCOS JA EXISTENTES
--- ATENCAO: revise cada comando antes de executar.
--- Estas migracoes nao sao necessarias em uma instalacao nova criada do zero.
+-- 15. MIGRACOES AUTOMATICAS E SEGURAS PARA BANCOS JA EXISTENTES
+-- Podem ser executadas multiplas vezes sem erro ou perda de dados.
 -- ============================================================================
 
--- Adicionar campos que podem estar ausentes em instalacoes antigas:
--- ALTER TABLE clientes_dedicados
---     ADD COLUMN IF NOT EXISTS sgbd VARCHAR(50),
---     ADD COLUMN IF NOT EXISTS data_criacao DATE DEFAULT CURRENT_DATE,
---     ADD COLUMN IF NOT EXISTS criado_por VARCHAR(255),
---     ADD COLUMN IF NOT EXISTS hora_criacao TIME DEFAULT CURRENT_TIME;
+DO $$
+BEGIN
+    -- 1. Ajustes em clientes_compartilhados
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='mercado') THEN
+        ALTER TABLE clientes_compartilhados ADD COLUMN mercado VARCHAR(150);
+    END IF;
 
--- ALTER TABLE servidores_clientes_dedicados
---     ADD COLUMN IF NOT EXISTS hostname VARCHAR(150),
---     ADD COLUMN IF NOT EXISTS ip_publico VARCHAR(100);
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='razao_cnpj_antigos') THEN
+        ALTER TABLE clientes_compartilhados RENAME COLUMN razao_cnpj_antigos TO razao_social_antigos;
+    END IF;
 
--- Se a coluna antiga ip_servidor existir e ip_privado ainda nao existir:
--- ALTER TABLE servidores_clientes_dedicados
---     RENAME COLUMN ip_servidor TO ip_privado;
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='usuarios') THEN
+        ALTER TABLE clientes_compartilhados RENAME COLUMN usuarios TO qnt_usuarios;
+    END IF;
 
--- Campos adicionais de auditoria em tabelas antigas:
--- ALTER TABLE clientes_compartilhados
---     ADD COLUMN IF NOT EXISTS criado_por VARCHAR(255),
---     ADD COLUMN IF NOT EXISTS hora_criacao TIME DEFAULT CURRENT_TIME;
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='banco') THEN
+        ALTER TABLE clientes_compartilhados RENAME COLUMN banco TO tipo_de_banco;
+    END IF;
 
--- ALTER TABLE fortesrh
---     ADD COLUMN IF NOT EXISTS status VARCHAR(50),
---     ADD COLUMN IF NOT EXISTS data_criacao DATE DEFAULT CURRENT_DATE,
---     ADD COLUMN IF NOT EXISTS web_aplication VARCHAR(255),
---     ADD COLUMN IF NOT EXISTS ip_publico VARCHAR(50),
---     ADD COLUMN IF NOT EXISTS ip_privado VARCHAR(50),
---     ADD COLUMN IF NOT EXISTS versao VARCHAR(50),
---     ADD COLUMN IF NOT EXISTS criado_por VARCHAR(255),
---     ADD COLUMN IF NOT EXISTS hora_criacao TIME DEFAULT CURRENT_TIME;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='clientes_compartilhados' AND column_name='email') THEN
+        ALTER TABLE clientes_compartilhados ADD COLUMN email VARCHAR(150);
+    END IF;
+
+    ALTER TABLE clientes_compartilhados
+        ADD COLUMN IF NOT EXISTS criado_por VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS hora_criacao TIME DEFAULT CURRENT_TIME,
+        ADD COLUMN IF NOT EXISTS valor_seguro VARCHAR(100) DEFAULT 'N/A';
+
+    -- 2. Ajustes em clientes_dedicados e servidores_clientes_dedicados
+    ALTER TABLE clientes_dedicados
+        ADD COLUMN IF NOT EXISTS sgbd VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS data_criacao DATE DEFAULT CURRENT_DATE,
+        ADD COLUMN IF NOT EXISTS criado_por VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS hora_criacao TIME DEFAULT CURRENT_TIME;
+
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='servidores_clientes_dedicados' AND column_name='ip_servidor')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='servidores_clientes_dedicados' AND column_name='ip_privado') THEN
+        ALTER TABLE servidores_clientes_dedicados RENAME COLUMN ip_servidor TO ip_privado;
+    END IF;
+
+    ALTER TABLE servidores_clientes_dedicados
+        ADD COLUMN IF NOT EXISTS hostname VARCHAR(150),
+        ADD COLUMN IF NOT EXISTS ip_publico VARCHAR(100);
+
+    -- 3. Ajustes em fortesrh
+    ALTER TABLE fortesrh
+        ADD COLUMN IF NOT EXISTS status VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS data_criacao DATE DEFAULT CURRENT_DATE,
+        ADD COLUMN IF NOT EXISTS web_aplication VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS ip_publico VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS ip_privado VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS versao VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS criado_por VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS hora_criacao TIME DEFAULT CURRENT_TIME;
+
+    -- 4. Ajustes em clientes_cancelados
+    ALTER TABLE clientes_cancelados
+        ADD COLUMN IF NOT EXISTS mercado VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS cnpj_cpf VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS razao_social_antiga VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS cod_ag VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS pasta_rede VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS contato VARCHAR(150),
+        ADD COLUMN IF NOT EXISTS qnt_usuarios INTEGER DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS origem VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS telefone VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS email VARCHAR(150),
+        ADD COLUMN IF NOT EXISTS sistemas VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS status VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS status_antigo VARCHAR(50),
+        ADD COLUMN IF NOT EXISTS tipo_banco VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS caminho_banco VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS status_cancelamento VARCHAR(100),
+        ADD COLUMN IF NOT EXISTS criado_por VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS hora_criacao TIME DEFAULT CURRENT_TIME;
+END $$;
 
 
 -- ============================================================================
@@ -418,7 +453,7 @@ ON CONFLICT (email) DO NOTHING;
 
 -- ============================================================================
 -- 17. MANUTENCAO MANUAL - COMANDOS DE RISCO
--- NAO EXECUTE automaticamente. Faça backup e confira os registros primeiro.
+-- NAO EXECUTE automaticamente. Faca backup e confira os registros primeiro.
 -- ============================================================================
 
 -- Verificar possiveis duplicados em clientes compartilhados:
