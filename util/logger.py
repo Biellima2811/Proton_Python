@@ -1,43 +1,59 @@
-import os
 from datetime import datetime
+from util.caminhos import caminho_gravavel
 
 class LoggerAuditoria:
     @staticmethod
     def registrar(usuario, acao, detalhes):
         """
-        Grava uma ação no ficheiro de log local (auditoria_proton.log).
+        Grava a ação no ficheiro local (auditoria_proton.log) e também
+        na tabela 'logs_auditoria' do PostgreSQL para consulta centralizada.
         """
-        # Formata a data/hora exata do momento (Ex: 05/11/2026 21:38:00)
         agora = datetime.now()
         data_hora_str = agora.strftime("%d/%m/%Y - %H:%M:%S")
+        usuario_str = str(usuario).strip() if usuario else "Sistema"
+        acao_str = str(acao).strip()
+        detalhes_str = str(detalhes).strip()
 
-        # Mensagem padrão
-        mensagem = f"[{data_hora_str}] Usuario: {usuario} | ACAO: {acao} | DETALHES: {detalhes}\n"
-
-        # Nome do arquivo local
-        nome_ficheiro = "auditoria_proton.log"
-
+        # 1. Gravação no ficheiro local (backup de segurança)
+        mensagem = f"[{data_hora_str}] Usuario: {usuario_str} | ACAO: {acao_str} | DETALHES: {detalhes_str}\n"
         try:
-            # Abre o ficheiro em modo de "append" ('a'). 
-            # Isso significa que vai adicionar texto ao fim, sem apagar o que lá estava.
-            with open(nome_ficheiro, 'a', encoding='utf-8') as f:
+            with open(caminho_gravavel("auditoria_proton.log"), "a", encoding="utf-8") as f:
                 f.write(mensagem)
         except Exception as e:
-            print(f'Erro ao gravar log local: {e}')
+            print(f"Erro ao gravar log local: {e}")
+
+        # 2. Gravação centralizada no PostgreSQL (tabela logs_auditoria)
+        try:
+            from util.database import DatabaseConnection
+            conexao = DatabaseConnection.get_connection()
+            if conexao:
+                try:
+                    cursor = conexao.cursor()
+                    sql = """
+                        INSERT INTO logs_auditoria (usuario_email, acao, detalhes)
+                        VALUES (%s, %s, %s)
+                    """
+                    cursor.execute(sql, (usuario_str, acao_str, detalhes_str))
+                    conexao.commit()
+                    cursor.close()
+                finally:
+                    conexao.close()
+        except Exception:
+            # Se o banco estiver indisponível no momento, o registo local já está garantido
+            pass
 
     @staticmethod
     def erro(detalhes):
         """
-        Grava erros do sistema (exceções, falhas de conexão) no arquivo de log.
+        Grava erros técnicos do sistema (exceções, falhas de conexão) apenas no ficheiro local
+        para não gerar recursão caso o banco de dados esteja offline.
         """
         agora = datetime.now()
         data_hora_str = agora.strftime("%d/%m/%Y - %H:%M:%S")
-        
         mensagem = f"[{data_hora_str}] SISTEMA | ERRO | DETALHES: {detalhes}\n"
-        nome_ficheiro = "auditoria_proton.log"
-        
+
         try:
-            with open(nome_ficheiro, 'a', encoding='utf-8') as f:
+            with open(caminho_gravavel("auditoria_proton.log"), "a", encoding="utf-8") as f:
                 f.write(mensagem)
-        except:
-            pass # Se até o log falhar, ignoramos silenciosamente para não travar o app
+        except Exception:
+            pass

@@ -1,0 +1,193 @@
+import os
+import tkinter as tk
+from tkinter import ttk, messagebox
+from util.caminhos import caminho_recurso, caminho_gravavel
+from util.database import DatabaseConnection
+
+
+class SplashView:
+    VERSAO_ATUAL = "v1.0.0"
+
+    def __init__(self, root: tk.Tk, ao_concluir_callback):
+        self.root = root
+        self.ao_concluir_callback = ao_concluir_callback
+
+        # Esconde a janela principal enquanto o Splash roda
+        self.root.withdraw()
+
+        self.splash = tk.Toplevel(self.root)
+        self.splash.overrideredirect(True)  # Sem barra de título do Windows
+        self.splash.configure(bg='#0b0e14')
+
+        largura, altura = 520, 310
+        x = (self.splash.winfo_screenwidth() // 2) - (largura // 2)
+        y = (self.splash.winfo_screenheight() // 2) - (altura // 2)
+        self.splash.geometry(f'{largura}x{altura}+{x}+{y}')
+        self.splash.lift()
+        self.splash.attributes('-topmost', True)
+
+        self.var_status = tk.StringVar(value='Inicializando módulos do Proton ERP...')
+        self.var_progresso = tk.DoubleVar(value=5)
+
+        self._construir_interface()
+        self.splash.after(250, self._etapa_1_arquivos)
+
+    def _construir_interface(self):
+        borda = tk.Frame(self.splash, bg='#0b0e14', highlightbackground='#1f2937', highlightthickness=2)
+        borda.pack(fill='both', expand=True)
+
+        # Logo opcional
+        caminho_icone = caminho_recurso(os.path.join('images', 'icone.png'))
+        if os.path.exists(caminho_icone):
+            try:
+                self.img_logo = tk.PhotoImage(file=caminho_icone).subsample(3, 3)
+                tk.Label(borda, image=self.img_logo, bg='#0b0e14').pack(pady=(24, 6))
+            except Exception:
+                tk.Label(borda, text='⚡', font=('Segoe UI', 28), bg='#0b0e14', fg='#0d6efd').pack(pady=(20, 4))
+        else:
+            tk.Label(borda, text='⚡', font=('Segoe UI', 28), bg='#0b0e14', fg='#0d6efd').pack(pady=(20, 4))
+
+        tk.Label(
+            borda, text='PROTON ERP',
+            font=('Segoe UI', 22, 'bold'), bg='#0b0e14', fg='#ffffff'
+        ).pack()
+
+        tk.Label(
+            borda, text=f'Cloud & Infrastructure Management  •  {self.VERSAO_ATUAL}',
+            font=('Segoe UI', 9), bg='#0b0e14', fg='#9ca3af'
+        ).pack(pady=(2, 22))
+
+        # Barra de progresso estilizada
+        estilo = ttk.Style()
+        estilo.configure(
+            'Splash.Horizontal.TProgressbar',
+            troughcolor='#1e2229',
+            background='#0d6efd',
+            thickness=8
+        )
+
+        self.barra = ttk.Progressbar(
+            borda,
+            style='Splash.Horizontal.TProgressbar',
+            orient='horizontal',
+            mode='determinate',
+            maximum=100,
+            variable=self.var_progresso
+        )
+        self.barra.pack(fill='x', padx=45, pady=(0, 12))
+
+        tk.Label(
+            borda, textvariable=self.var_status,
+            font=('Segoe UI', 9), bg='#0b0e14', fg='#d1d5db'
+        ).pack()
+
+    def _atualizar(self, percentual: float, mensagem: str):
+        self.var_progresso.set(percentual)
+        self.var_status.set(mensagem)
+        self.splash.update_idletasks()
+
+    # ---------------------------------------------------------
+    # PIPELINE DE VERIFICAÇÃO DE INICIALIZAÇÃO
+    # ---------------------------------------------------------
+    def _etapa_1_arquivos(self):
+        self._atualizar(25, 'Verificando integridade dos arquivos e dependências...')
+
+        dependencias_ok = True
+        faltando = []
+
+        # Checa pacotes essenciais empacotados
+        for mod in ('psycopg2', 'bcrypt', 'ttkthemes'):
+            try:
+                __import__(mod)
+            except ImportError:
+                dependencias_ok = False
+                faltando.append(f'Biblioteca: {mod}')
+
+        # Checa pasta/ícone visual (aviso não bloqueante se faltar apenas imagem, mas valida estrutura)
+        caminho_icone = caminho_recurso(os.path.join('images', 'icone.png'))
+        if not os.path.exists(caminho_icone):
+            LoggerAviso = f'Recurso visual ausente: {caminho_icone}'
+            from util.logger import LoggerAuditoria
+            LoggerAuditoria.erro(LoggerAviso)
+
+        if not dependencias_ok:
+            self.splash.attributes('-topmost', False)
+            messagebox.showerror(
+                'Erro de Integridade',
+                'Arquivos essenciais da instalação estão ausentes ou corrompidos:\n\n'
+                + '\n'.join(faltando)
+                + '\n\nReinstale ou sincronize novamente a pasta do Proton.',
+                parent=self.splash
+            )
+            self.root.destroy()
+            return
+
+        self.splash.after(250, self._etapa_2_config_banco)
+
+    def _etapa_2_config_banco(self):
+        self._atualizar(55, 'Verificando parâmetros de conexão local...')
+
+        arq_cfg = caminho_gravavel('config_banco.properties')
+        params = DatabaseConnection.carregar_parametros()
+
+        # Se o arquivo não existe ou nunca teve senha salva
+        if not os.path.exists(arq_cfg) or not params.get('senha_db'):
+            self._solicitar_configuracao_banco(
+                'Configuração Inicial Necessária',
+                'Os dados de conexão com o banco ainda não foram configurados nesta máquina.\n\n'
+                'Configure o IP e a senha do servidor PostgreSQL a seguir.'
+            )
+            return
+
+        self.splash.after(250, self._etapa_3_testar_banco)
+
+    def _etapa_3_testar_banco(self):
+        params = DatabaseConnection.carregar_parametros()
+        ip = params.get('ip_servidor', 'localhost')
+        self._atualizar(82, f'Conectando ao banco PostgreSQL ({ip})...')
+
+        ok, msg = DatabaseConnection.testar_conexao(
+            params['ip_servidor'],
+            params['porta_db'],
+            params['nome_banco'],
+            params['usuario_db'],
+            params['senha_db']
+        )
+
+        if not ok:
+            self._solicitar_configuracao_banco(
+                'Falha de Conexão com o Banco',
+                f'{msg}\n\nDeseja abrir a configuração do banco de dados agora?'
+            )
+            return
+
+        self._atualizar(100, ' Ambiente validado! Abrindo autenticação...')
+        self.splash.after(300, self._finalizar_com_sucesso)
+
+    def _solicitar_configuracao_banco(self, titulo: str, mensagem: str):
+        self.splash.attributes('-topmost', False)
+
+        if 'Deseja abrir' in mensagem:
+            abrir = messagebox.askyesno(titulo, mensagem, parent=self.splash)
+            if not abrir:
+                self.root.destroy()
+                return
+        else:
+            messagebox.showinfo(titulo, mensagem, parent=self.splash)
+
+        from views.form_config_banco_view import FormConfigBancoView
+        tela_cfg = FormConfigBancoView(self.splash)
+        # Pausa até o técnico salvar ou fechar a janela de configuração
+        self.splash.wait_window(tela_cfg.janela)
+
+        if not self.splash.winfo_exists():
+            return
+
+        self.splash.attributes('-topmost', True)
+        # Revalida a conexão após fechar a janela de configuração
+        self.splash.after(150, self._etapa_3_testar_banco)
+
+    def _finalizar_com_sucesso(self):
+        self.splash.destroy()
+        self.root.deiconify()  # Reexibe a janela principal
+        self.ao_concluir_callback()

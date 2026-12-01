@@ -2,7 +2,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 import re
 from datetime import datetime
-
+from util.logger import LoggerAuditoria
 try:
     from tkcalendar import DateEntry
 except ImportError:
@@ -10,11 +10,12 @@ except ImportError:
 
 class FormClienteView:
                
-    def __init__(self, root, tabela_atualizacao=None, cliente_id=None, somente_leitura=False):
+    def __init__(self, root, tabela_atualizacao=None, cliente_id=None, somente_leitura=False, usuario_logado="Sistema"):
         self.root = root
         self.tabela_atualizacao = tabela_atualizacao
         self.cliente_id = cliente_id
         self.somente_leitura = somente_leitura
+        self.usuario_logado = usuario_logado
         
         self.janela = tk.Toplevel(self.root)
         self.janela.title('Cadastro Novo Cliente Dedicado')
@@ -348,6 +349,8 @@ class FormClienteView:
         sgbd_user = self.var_sgbd_user.get().strip()
         sgbd_senha = self.var_sgbd_senha.get().strip()
         sgbd_hqbird = "Sim" if self.var_sgbd_hqbird.get() else "Não"
+        cliente.criador_por = self.usuario_logado
+        
                  
         if not nome or not cnpj:
             messagebox.showwarning("Aviso", "O nome do cliente e CNPJ/CPF são obrigatórios.", parent=self.janela)
@@ -389,6 +392,7 @@ class FormClienteView:
         cliente.sgbd_user = sgbd_user
         cliente.sgbd_senha = sgbd_senha
         cliente.sgbd_hqbird = sgbd_hqbird
+        cliente.criado_por = self.usuario_logado
 
         if not sgbd_versao:
             messagebox.showwarning('Aviso', 'O Campo versão é obrigatorio!')
@@ -421,7 +425,10 @@ class FormClienteView:
             dao.salvar_com_servidores(cliente, lista_servidores)
                          
             messagebox.showinfo("Sucesso", f"Cliente {nome} guardado com sucesso!", parent=self.janela)
-                         
+
+            acao_log = "EDICAO_DEDICADO" if self.cliente_id else "CADASTRO_DEDICADO"
+            LoggerAuditoria.registrar(self.usuario_logado, acao_log, f"Cliente dedicado '{nome}'")             
+            
             if self.tabela_atualizacao:
                 self.tabela_atualizacao()
                              

@@ -1,7 +1,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
 from datetime import datetime
-
+from util.logger import LoggerAuditoria
 try:
     from tkcalendar import DateEntry
     TEM_TKCALENDAR = True
@@ -421,6 +421,8 @@ class FormFortesRHView:
         try:
             dao = FortesRHDAO()
             dao.salvar(registro)
+            acao_log = "EDICAO_FORTESRH" if self.registro_id else "CADASTRO_FORTESRH"
+            LoggerAuditoria.registrar(self.usuario_logado, acao_log, f"Cliente '{cliente}' ({self.tipo_ambiente})")
             messagebox.showinfo('Sucesso', f'Registro FortesRH ({self.tipo_ambiente}) salvo com sucesso!', parent=self.janela)
             if self.tabela_atualizacao:
                 self.tabela_atualizacao()

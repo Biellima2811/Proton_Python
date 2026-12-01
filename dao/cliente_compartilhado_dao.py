@@ -20,24 +20,24 @@ class ClienteCompartilhadoDAO:
                 for linha in cursor.fetchall():
                     clientes.append(ClienteCompartilhado(
                         id_cliente=linha[0],
-                        mercado=linha[1] if [1] else "",
-                        tipo_nuvem=linha[2] if [2] else "",
-                        pod=linha[3] if [3] else 0,
-                        razao_social=linha[4] if [4] else "",
-                        cpf_cnpj=linha[5] if [5] else "",
-                        razao_social_antigos=linha[6] if [6] else "",
-                        cod_ag=linha[7] if [7] else "",
-                        pasta_rede=linha[8] if [8] else "",
-                        contato=linha[9] if [9] else "",
-                        qnt_usuarios=linha[10] if [10] else 0,
-                        origem=linha[11] if [11] else "",
-                        telefone=linha[12] if [12] else "",
-                        email=linha[13] if [13] else "",
-                        sistemas=linha[14] if [14] else "",
-                        status=linha[15] if [15] else "",
-                        tipo_de_banco=linha[16] if [16] else "",
-                        valor_seguro=linha[17] if [17] else "N/A"
-                    ))
+                        mercado=linha[1] or "",
+                        tipo_nuvem=linha[2] or "",
+                        pod=linha[3] if linha[3] is not None else 0,
+                        razao_social=linha[4] or "",
+                        cpf_cnpj=linha[5] or "",
+                        razao_social_antigos=linha[6] or "",
+                        cod_ag=linha[7] or "",
+                        pasta_rede=linha[8] or "",
+                        contato=linha[9] or "",
+                        qnt_usuarios=linha[10] if linha[10] is not None else 0,
+                        origem=linha[11] or "",
+                        telefone=linha[12] or "",
+                        email=linha[13] or "",
+                        sistemas=linha[14] or "",
+                        status=linha[15] or "",
+                        tipo_de_banco=linha[16] or "",
+                        valor_seguro=linha[17] or "N/A"
+                        ))
                 cursor.close()
             except Exception as e:
                 LoggerAuditoria.erro(f'Erro ao listar clientes compartilhados: {e}')
@@ -114,7 +114,7 @@ class ClienteCompartilhadoDAO:
                     cliente.mercado, cliente.tipo_nuvem, cliente.pod, cliente.razao_social, cliente.cpf_cnpj, 
                     cliente.razao_social_antigos, cliente.cod_ag, cliente.pasta_rede, cliente.contato, 
                     cliente.qnt_usuarios, cliente.origem, cliente.telefone, getattr(cliente, 'email', ''), cliente.sistemas, 
-                    cliente.status, cliente.tipo_de_banco, cliente.valor_seguro, 'Sistema'
+                    cliente.status, cliente.tipo_de_banco, cliente.valor_seguro, getattr(cliente, 'criado_por', 'Sistema')
                 ))
                 id_cliente = cursor.fetchone()[0]
             else:
@@ -253,3 +253,56 @@ class ClienteCompartilhadoDAO:
             finally:
                 conexao.close()
         return lista
+
+    def obter_proxima_porta_ws(self, porta_padrao=8080):
+        """
+        Busca a maior porta numérica cadastrada em webservices_compartilhados
+        e retorna a próxima disponível (maior + 1).
+        """
+        sql = """
+            SELECT MAX(CAST(TRIM(porta) AS INTEGER))
+            FROM webservices_compartilhados
+            WHERE TRIM(porta) ~ '^[0-9]+$'
+        """
+        conexao = DatabaseConnection.get_connection()
+        if conexao:
+            try:
+                cursor = conexao.cursor()
+                cursor.execute(sql)
+                maior_porta = cursor.fetchone()[0]
+                cursor.close()
+                if maior_porta is not None:
+                    return maior_porta + 1
+            except Exception as e:
+                LoggerAuditoria.erro(f'Erro ao consultar última porta WS: {e}')
+            finally:
+                conexao.close()
+        return porta_padrao
+
+    def porta_ws_em_uso(self, porta, ignorar_cliente_id=None):
+        """Verifica se a porta informada já está vinculada a outro cliente no banco."""
+        conexao = DatabaseConnection.get_connection()
+        if not conexao:
+            return False
+
+        try:
+            cursor = conexao.cursor()
+            if ignorar_cliente_id:
+                sql = """
+                    SELECT 1 FROM webservices_compartilhados
+                    WHERE TRIM(porta) = %s AND id_cliente <> %s
+                    LIMIT 1
+                """
+                cursor.execute(sql, (str(porta).strip(), ignorar_cliente_id))
+            else:
+                sql = "SELECT 1 FROM webservices_compartilhados WHERE TRIM(porta) = %s LIMIT 1"
+                cursor.execute(sql, (str(porta).strip(),))
+
+            existe = cursor.fetchone() is not None
+            cursor.close()
+            return existe
+        except Exception as e:
+            LoggerAuditoria.erro(f'Erro ao validar porta WS em uso: {e}')
+            return False
+        finally:
+            conexao.close()

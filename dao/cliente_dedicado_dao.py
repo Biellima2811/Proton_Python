@@ -66,9 +66,15 @@ class ClienteDedicadoDAO:
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
                 """
                 cursor.execute(sql_cliente, (
-                    cliente.cliente, cliente.cnpj_cpf, cliente.qnt_de_servs, 
-                    cliente.ad, cliente.ambiente, cliente.vpn, getattr(cliente, 'sgbd', ''), 'Sistema'
-                ))
+                  cliente.cliente,
+                  cliente.cnpj_cpf,
+                  cliente.qnt_de_servs,
+                  cliente.ad,
+                  cliente.ambiente,
+                  cliente.vpn,
+                  getattr(cliente, 'sgbd', ''),
+                  getattr(cliente, 'criado_por', 'Sistema')
+              ))
                 id_cliente = cursor.fetchone()[0]
             else:
                 sql_cliente = """

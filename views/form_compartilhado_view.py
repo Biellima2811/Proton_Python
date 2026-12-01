@@ -1,13 +1,15 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import re
+from util.logger import LoggerAuditoria
 
 class FormCompartilhadoView:
-    def __init__(self, root: tk.Tk, tabela_atualizacao=None, cliente_id=None, somente_leitura=False):
+    def __init__(self, root: tk.Tk, tabela_atualizacao=None, cliente_id=None, somente_leitura=False, usuario_logado="Sistema"):
         self.root = root
         self.tabela_atualizacao = tabela_atualizacao
         self.cliente_id = cliente_id
         self.somente_leitura = somente_leitura
+        self.usuario_logado = usuario_logado
 
         self.janela = tk.Toplevel(self.root)
         self.janela.title('Cadastro Cliente Compartilhado')
@@ -74,6 +76,8 @@ class FormCompartilhadoView:
             self.carregar_dados()
         if self.somente_leitura:
             self.aplicar_somente_leitura()
+        else:
+            self.sugerir_proxima_porta_ws()
 
     def construir_interface(self):
         self.janela.rowconfigure(0, weight=1)
@@ -612,6 +616,25 @@ class FormCompartilhadoView:
         )
         self.btn_del_ws.grid(row=3, column=0, sticky='w', padx=10, pady=(0, 10), ipadx=10, ipady=3)
 
+    def sugerir_proxima_porta_ws(self):
+        """Calcula a próxima porta livre considerando o banco e a tabela atual da tela."""
+        from dao.cliente_compartilhado_dao import ClienteCompartilhadoDAO
+        dao = ClienteCompartilhadoDAO()
+        proxima_banco = dao.obter_proxima_porta_ws()
+
+        portas_na_tela = []
+        for item_id in self.tabela_webservices.get_children():
+            valores = self.tabela_webservices.item(item_id)['values']
+            if len(valores) >= 3 and str(valores[2]).strip().isdigit():
+                portas_na_tela.append(int(str(valores[2]).strip()))
+
+        if portas_na_tela:
+            proxima = max(proxima_banco, max(portas_na_tela) + 1)
+        else:
+            proxima = proxima_banco
+
+        self.v_w_porta.set(str(proxima))
+
     def adicionar_ws(self):
         v = (
             self.v_w_int.get().strip(), self.v_w_serv.get().strip(),
@@ -622,17 +645,39 @@ class FormCompartilhadoView:
         if not v[0]:
             messagebox.showwarning("Aviso", "Preencha a Integração para adicionar.", parent=self.janela)
             return
+        if not v[2] or not v[2].isdigit():
+            messagebox.showwarning("Aviso", "Informe um número válido para a Porta.", parent=self.janela)
+            return
+
+        # 1. Verifica duplicidade na própria tabela da tela
+        for item_id in self.tabela_webservices.get_children():
+            porta_existente = str(self.tabela_webservices.item(item_id)['values'][2]).strip()
+            if porta_existente == v[2]:
+                messagebox.showwarning("Porta Duplicada", f"A porta {v[2]} já foi adicionada nesta lista.", parent=self.janela)
+                return
+
+        # 2. Verifica duplicidade no banco de dados
+        from dao.cliente_compartilhado_dao import ClienteCompartilhadoDAO
+        if ClienteCompartilhadoDAO().porta_ws_em_uso(v[2], ignorar_cliente_id=self.cliente_id):
+            messagebox.showwarning("Porta em Uso", f"A porta {v[2]} já está cadastrada em outro cliente no banco.", parent=self.janela)
+            return
+
         self.tabela_webservices.insert('', 'end', values=v)
         for var in [
-            self.v_w_int, self.v_w_serv, self.v_w_porta, self.v_w_soap,
+            self.v_w_int, self.v_w_serv, self.v_w_soap,
             self.v_w_wsdl, self.v_w_str, self.v_w_usu, self.v_w_senha
         ]:
             var.set("")
+
+        # Já sugere a próxima porta automaticamente (+1)
+        self.sugerir_proxima_porta_ws()
 
     def remover_ws(self):
         sel = self.tabela_webservices.selection()
         if sel:
             self.tabela_webservices.delete(sel)
+            if not self.somente_leitura:
+                self.sugerir_proxima_porta_ws()
         else:
             messagebox.showwarning("Aviso", "Selecione uma integração para remover.", parent=self.janela)
 
@@ -780,6 +825,8 @@ class FormCompartilhadoView:
             tipo_de_banco=tipo_banco,
             valor_seguro=self.v_valor_seguro.get().strip()
         )
+        cliente.criado_por = self.usuario_logado
+
 
         # Monta lista de Bancos mapeando exatamente os 6 campos da tabela
         lst_bancos = []
@@ -823,6 +870,10 @@ class FormCompartilhadoView:
             dao = ClienteCompartilhadoDAO()
             dao.salvar_completo(cliente, lst_bancos, lst_users, lst_ws)
             messagebox.showinfo("Sucesso", "Cliente guardado com sucesso!", parent=self.janela)
+            
+            acao_log = "EDICAO_COMPARTILHADO" if self.cliente_id else "CADASTRO_COMPARTILHADO"
+            LoggerAuditoria.registrar(self.usuario_logado, acao_log, f"Cliente compartilhado '{razao}'")
+            
             if self.tabela_atualizacao:
                 self.tabela_atualizacao()
             self.janela.destroy()
