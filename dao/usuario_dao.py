@@ -6,7 +6,8 @@ from util.seguranca import Seguranca
 
 class UsuarioDAO:
     """
-    Operações completas (CRUD e Autenticação) da tabela 'usuarios_sistema'.
+    Operações completas (CRUD, Hierarquia de Permissões e Autenticação)
+    da tabela 'usuarios_sistema'.
     Suporta transparentemente bancos com coluna 'email' ou 'username'.
     """
 
@@ -22,6 +23,21 @@ class UsuarioDAO:
         """)
         row = cursor.fetchone()
         return row[0] if row else "email"
+
+    def _obter_operador(self, cursor, col_login, usuario_operador):
+        """Busca ID e nível real no banco de quem está executando a operação."""
+        termo = str(usuario_operador or "").strip()
+        cursor.execute(
+            f"""
+            SELECT id, UPPER(COALESCE(nivel_acesso, 'TECNICO'))
+            FROM usuarios_sistema
+            WHERE LOWER({col_login}) = LOWER(%s)
+               OR LOWER(SPLIT_PART({col_login}, '@', 1)) = LOWER(%s)
+            LIMIT 1
+            """,
+            (termo, termo)
+        )
+        return cursor.fetchone()  # Retorna (id_operador, nivel_operador) ou None
 
     def _formatar_data(self, valor_data):
         if not valor_data:
@@ -138,7 +154,7 @@ class UsuarioDAO:
 
     def salvar(self, usuario: Usuario, nova_senha_pura="", usuario_operador="Sistema"):
         """
-        Cria ou atualiza um utilizador.
+        Cria ou atualiza um utilizador respeitando a imunidade de contas MASTER.
         Se 'nova_senha_pura' for informada, gera hash bcrypt automaticamente.
         """
         conexao = DatabaseConnection.get_connection()
@@ -149,9 +165,25 @@ class UsuarioDAO:
             cursor = conexao.cursor()
             col_login = self._obter_coluna_login(cursor)
 
+            dados_op = self._obter_operador(cursor, col_login, usuario_operador)
+            id_op = dados_op[0] if dados_op else None
+            nivel_op = dados_op[1] if dados_op else "TECNICO"
+
+            nivel_novo = str(usuario.nivel_acesso or "TECNICO").upper().strip()
+            status_novo = str(usuario.status or "ATIVO").upper().strip()
+
+            # 1. Ninguém abaixo de MASTER pode criar ou promover alguém para MASTER
+            if nivel_novo == "MASTER" and nivel_op != "MASTER":
+                LoggerAuditoria.registrar(
+                    usuario_operador,
+                    "TENTATIVA_BLOQUEADA",
+                    f"Tentou definir nível MASTER para '{usuario.username}'."
+                )
+                raise PermissionError("Acesso Negado: apenas um MASTER pode conceder perfil MASTER.")
+
             if not usuario.id or usuario.id == 0:
                 if not nova_senha_pura:
-                    raise Exception("A senha é obrigatória para novos utilizadores.")
+                    raise ValueError("A senha é obrigatória para novos utilizadores.")
 
                 senha_hash = Seguranca.hash_senha(nova_senha_pura)
                 sql = f"""
@@ -162,13 +194,37 @@ class UsuarioDAO:
                 cursor.execute(sql, (
                     usuario.username.strip(),
                     senha_hash,
-                    usuario.nivel_acesso,
-                    usuario.status
+                    nivel_novo,
+                    status_novo
                 ))
                 usuario.id = cursor.fetchone()[0]
                 acao_log = "CRIAR_USUARIO"
-                detalhe_log = f"Criou utilizador '{usuario.username}' (Nível: {usuario.nivel_acesso}, Status: {usuario.status})"
+                detalhe_log = f"Criou utilizador '{usuario.username}' (Nível: {nivel_novo}, Status: {status_novo})"
             else:
+                # 2. Na edição, verifica o nível atual do utilizador alvo no banco
+                cursor.execute(
+                    "SELECT UPPER(COALESCE(nivel_acesso, 'TECNICO')) FROM usuarios_sistema WHERE id = %s",
+                    (usuario.id,)
+                )
+                row_alvo = cursor.fetchone()
+                nivel_alvo_atual = row_alvo[0] if row_alvo else "TECNICO"
+
+                # Imunidade total do MASTER contra N2 e TECNICO
+                if nivel_alvo_atual == "MASTER" and nivel_op != "MASTER":
+                    LoggerAuditoria.registrar(
+                        usuario_operador,
+                        "TENTATIVA_BLOQUEADA",
+                        f"Tentou alterar a conta MASTER '{usuario.username}'."
+                    )
+                    raise PermissionError("Acesso Negado: contas MASTER são imunes a alterações por outros perfis.")
+
+                # Impede que o próprio MASTER rebaixe seu nível ou inative a própria conta
+                if id_op is not None and id_op == usuario.id:
+                    if nivel_alvo_atual == "MASTER" and nivel_novo != "MASTER":
+                        raise PermissionError("Operação Bloqueada: você não pode remover seu próprio nível MASTER.")
+                    if status_novo == "INATIVO":
+                        raise PermissionError("Operação Bloqueada: você não pode inativar a própria conta em uso.")
+
                 if nova_senha_pura:
                     senha_hash = Seguranca.hash_senha(nova_senha_pura)
                     sql = f"""
@@ -179,8 +235,8 @@ class UsuarioDAO:
                     cursor.execute(sql, (
                         usuario.username.strip(),
                         senha_hash,
-                        usuario.nivel_acesso,
-                        usuario.status,
+                        nivel_novo,
+                        status_novo,
                         usuario.id
                     ))
                 else:
@@ -191,16 +247,19 @@ class UsuarioDAO:
                     """
                     cursor.execute(sql, (
                         usuario.username.strip(),
-                        usuario.nivel_acesso,
-                        usuario.status,
+                        nivel_novo,
+                        status_novo,
                         usuario.id
                     ))
                 acao_log = "EDITAR_USUARIO"
-                detalhe_log = f"Atualizou utilizador '{usuario.username}' (Nível: {usuario.nivel_acesso}, Status: {usuario.status})"
+                detalhe_log = f"Atualizou utilizador '{usuario.username}' (Nível: {nivel_novo}, Status: {status_novo})"
 
             conexao.commit()
             cursor.close()
             LoggerAuditoria.registrar(usuario_operador, acao_log, detalhe_log)
+        except (PermissionError, ValueError) as regra_err:
+            conexao.rollback()
+            raise Exception(str(regra_err))
         except Exception as e:
             conexao.rollback()
             LoggerAuditoria.erro(f"Erro ao salvar utilizador '{usuario.username}': {e}")
@@ -208,7 +267,11 @@ class UsuarioDAO:
         finally:
             conexao.close()
 
-    def alterar_propria_senha(self, id_usuario, username, nova_senha_pura):
+    def alterar_propria_senha(self, id_usuario, username, nova_senha_pura, origem_acao="ALTERAR_SENHA"):
+        """
+        Atualiza a senha pessoal do utilizador com hash bcrypt e garante status 'ATIVO'
+        (concluindo também o fluxo obrigatório de PRIMEIRO_ACESSO).
+        """
         conexao = DatabaseConnection.get_connection()
         if not conexao:
             raise Exception("Falha ao conectar com o banco de dados.")
@@ -217,12 +280,18 @@ class UsuarioDAO:
             cursor = conexao.cursor()
             senha_hash = Seguranca.hash_senha(nova_senha_pura)
             cursor.execute(
-                "UPDATE usuarios_sistema SET senha = %s WHERE id = %s",
+                "UPDATE usuarios_sistema SET senha = %s, status = 'ATIVO' WHERE id = %s",
                 (senha_hash, id_usuario)
             )
             conexao.commit()
             cursor.close()
-            LoggerAuditoria.registrar(username, "ALTERAR_SENHA", "Alterou a própria senha de acesso.")
+
+            detalhe = (
+                "Definiu nova senha pessoal no primeiro acesso."
+                if origem_acao == "PRIMEIRO_ACESSO"
+                else "Alterou a própria senha de acesso."
+            )
+            LoggerAuditoria.registrar(username, origem_acao, detalhe)
         except Exception as e:
             conexao.rollback()
             LoggerAuditoria.erro(f"Erro ao alterar senha do utilizador ID {id_usuario}: {e}")
@@ -231,21 +300,50 @@ class UsuarioDAO:
             conexao.close()
 
     def deletar(self, id_usuario, username_alvo="", usuario_operador="Sistema"):
+        """
+        Remove um utilizador respeitando a imunidade de contas MASTER e impedindo autoexclusão.
+        """
         conexao = DatabaseConnection.get_connection()
-        if conexao:
-            try:
-                cursor = conexao.cursor()
-                cursor.execute("DELETE FROM usuarios_sistema WHERE id = %s", (id_usuario,))
-                conexao.commit()
-                cursor.close()
+        if not conexao:
+            raise Exception("Falha ao conectar com o banco de dados.")
+
+        try:
+            cursor = conexao.cursor()
+            col_login = self._obter_coluna_login(cursor)
+            dados_op = self._obter_operador(cursor, col_login, usuario_operador)
+            id_op = dados_op[0] if dados_op else None
+            nivel_op = dados_op[1] if dados_op else "TECNICO"
+
+            if id_op is not None and id_op == id_usuario:
+                raise PermissionError("Operação Bloqueada: não é permitido excluir a própria conta em uso.")
+
+            cursor.execute(
+                "SELECT UPPER(COALESCE(nivel_acesso, 'TECNICO')) FROM usuarios_sistema WHERE id = %s",
+                (id_usuario,)
+            )
+            row_alvo = cursor.fetchone()
+            if row_alvo and row_alvo[0] == "MASTER" and nivel_op != "MASTER":
                 LoggerAuditoria.registrar(
                     usuario_operador,
-                    "EXCLUIR_USUARIO",
-                    f"Removeu o utilizador '{username_alvo}' (ID #{id_usuario})."
+                    "TENTATIVA_BLOQUEADA",
+                    f"Tentou excluir a conta MASTER '{username_alvo}' (ID #{id_usuario})."
                 )
-            except Exception as e:
-                conexao.rollback()
-                LoggerAuditoria.erro(f"Erro ao excluir utilizador ID {id_usuario}: {e}")
-                raise e
-            finally:
-                conexao.close()
+                raise PermissionError("Acesso Negado: contas MASTER não podem ser excluídas por outros perfis.")
+
+            cursor.execute("DELETE FROM usuarios_sistema WHERE id = %s", (id_usuario,))
+            conexao.commit()
+            cursor.close()
+            LoggerAuditoria.registrar(
+                usuario_operador,
+                "EXCLUIR_USUARIO",
+                f"Removeu o utilizador '{username_alvo}' (ID #{id_usuario})."
+            )
+        except PermissionError as perm_err:
+            conexao.rollback()
+            raise Exception(str(perm_err))
+        except Exception as e:
+            conexao.rollback()
+            LoggerAuditoria.erro(f"Erro ao excluir utilizador ID {id_usuario}: {e}")
+            raise e
+        finally:
+            conexao.close()

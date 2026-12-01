@@ -34,7 +34,7 @@ class FormUsuarioView:
 
         self.v_login = tk.StringVar()
         self.v_nivel = tk.StringVar(value='N2')
-        self.v_status = tk.StringVar(value='ATIVO')
+        self.v_status = tk.StringVar(value='PRIMEIRO_ACESSO' if not usuario_id else 'ATIVO')
         self.v_senha = tk.StringVar()
         self.v_confirma_senha = tk.StringVar()
 
@@ -90,7 +90,7 @@ class FormUsuarioView:
         ttk.Combobox(
             frame_bg,
             textvariable=self.v_status,
-            values=['ATIVO', 'INATIVO'],
+            values=['PRIMEIRO_ACESSO', 'ATIVO', 'INATIVO'],
             state='readonly',
             font=self.fonte_normal
         ).grid(row=4, column=1, sticky='ew', padx=(8, 20), ipady=3)
@@ -161,6 +161,9 @@ class FormUsuarioView:
             if senha != confirma:
                 messagebox.showwarning('Aviso', 'A confirmação de senha não confere.', parent=self.janela)
                 return
+            # Se redefiniu a senha de uma conta ativa, exige troca no próximo login
+            if self.usuario_id and status == 'ATIVO':
+                status = 'PRIMEIRO_ACESSO'
 
         from models.usuario import Usuario
         from dao.usuario_dao import UsuarioDAO

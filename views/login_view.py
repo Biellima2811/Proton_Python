@@ -206,18 +206,41 @@ class LoginView:
 
         dao = UsuarioDAO()
         usuario = dao.buscar_por_username(username_digitado)
+
         if usuario:
-            if str(usuario.status).upper() != "ATIVO":
+            status_atual = str(usuario.status).upper().strip()
+
+            # Bloqueia apenas contas INATIVAS (permite ATIVO e PRIMEIRO_ACESSO)
+            if status_atual not in ("ATIVO", "PRIMEIRO_ACESSO"):
                 messagebox.showerror("Conta Bloqueada", "Este utilizador está INATIVO. Contacte um administrador.")
                 LoggerAuditoria.registrar(username_digitado, "LOGIN_BLOQUEADO", "Tentativa de login com conta inativa.")
                 return
 
             if Seguranca.verificar_senha(senha_digitada, usuario.senha):
+                # Exige troca se o status for PRIMEIRO_ACESSO ou se a senha no banco ainda estiver em texto puro
+                precisa_trocar_senha = (
+                    status_atual == "PRIMEIRO_ACESSO"
+                    or not str(usuario.senha).startswith("$")
+                )
+
+                if precisa_trocar_senha:
+                    self.root.unbind('<Return>')
+                    from views.form_primeiro_acesso_view import FormPrimeiroAcessoView
+                    modal_troca = FormPrimeiroAcessoView(self.root, usuario, senha_digitada)
+                    self.root.wait_window(modal_troca.janela)
+
+                    # Se fechou a janela sem definir nova senha, cancela a entrada e restaura o Enter
+                    if not modal_troca.senha_alterada_sucesso:
+                        self.var_senha.set("")
+                        self.root.bind('<Return>', lambda event: self.efetuar_login())
+                        return
+
                 self._atualizar_ultimo_usuario(username_digitado)
                 LoggerAuditoria.registrar(usuario.username, "LOGIN", "Usuário acessou o sistema com sucesso.")
-                messagebox.showinfo("Sucesso", f"Bem-vindo(a), {usuario.username}!")
 
-                # Solta o bind do Enter do Login antes de abrir a MainView
+                if not precisa_trocar_senha:
+                    messagebox.showinfo("Sucesso", f"Bem-vindo(a), {usuario.username}!")
+
                 self.root.unbind('<Return>')
 
                 for widget in self.root.winfo_children():
