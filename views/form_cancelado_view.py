@@ -655,51 +655,5 @@ class FormCanceladoView:
     # MENU DE CONTEXTO (COPIAR / COLAR)
     # ==========================================
     def configurar_menu_contexto(self):
-        self.menu_contexto = tk.Menu(self.janela, tearoff=0)
-        self.menu_contexto.add_command(label='Recortar', command=self.recortar_texto)
-        self.menu_contexto.add_command(label='Copiar', command=self.copiar_texto)
-        self.menu_contexto.add_command(label='Colar', command=self.colar_texto)
-        self.janela.bind_class('TEntry', '<Button-3>', self.mostrar_menu_contexto)
-        self.janela.bind_class('Entry', '<Button-3>', self.mostrar_menu_contexto)
-        self.janela.bind_class('TCombobox', '<Button-3>', self.mostrar_menu_contexto)
-
-    def mostrar_menu_contexto(self, event):
-        self.widget_atual = event.widget
-        self.widget_atual.focus()
-
-        estado_edicao = 'disabled' if self.somente_leitura else 'normal'
-        self.menu_contexto.entryconfig('Recortar', state=estado_edicao)
-        self.menu_contexto.entryconfig('Colar', state=estado_edicao)
-
-        self.menu_contexto.tk_popup(event.x_root, event.y_root)
-
-    def copiar_texto(self):
-        try:
-            texto = self.widget_atual.selection_get()
-        except tk.TclError:
-            try:
-                texto = self.widget_atual.get()
-            except Exception:
-                return
-
-        if texto:
-            self.janela.clipboard_clear()
-            self.janela.clipboard_append(texto)
-
-    def colar_texto(self):
-        try:
-            texto = self.janela.clipboard_get()
-            if self.widget_atual.select_present():
-                self.widget_atual.delete(tk.SEL_FIRST, tk.SEL_LAST)
-            self.widget_atual.insert(tk.INSERT, texto)
-        except tk.TclError:
-            pass
-
-    def recortar_texto(self):
-        try:
-            texto = self.widget_atual.selection_get()
-            self.janela.clipboard_clear()
-            self.janela.clipboard_append(texto)
-            self.widget_atual.delete(tk.SEL_FIRST, tk.SEL_LAST)
-        except tk.TclError:
-            pass
+        from util.menu_contexto import ativar_menu_contexto_global
+        ativar_menu_contexto_global(self.root)

@@ -1,6 +1,8 @@
+import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 from util.logger import LoggerAuditoria
+from dao.sessao_ativa_dao import SessaoAtivaDAO
 
 class MainView:
     def __init__(self, root, usuario):
@@ -25,7 +27,19 @@ class MainView:
         from util.estilo_tabela import ativar_zebrado_global
         ativar_zebrado_global(self.estilos)
 
+        from util.menu_contexto import ativar_menu_contexto_global
+        ativar_menu_contexto_global(self.root)
+
+        self._sessao_encerrada = False
+        self._modulo_presenca = "Dashboard (BI)"
+        self._acao_presenca = "Iniciando sessão no sistema"
+        self._after_id_heartbeat = None
+        self._after_id_online_refresh = None
+
+        self.root.protocol("WM_DELETE_WINDOW", self._ao_fechar_janela)
+
         self.construir_interface()
+        self._iniciar_ciclo_heartbeat()
 
     def construir_interface(self):
         self.root.rowconfigure(0, weight=0) 
@@ -69,7 +83,28 @@ class MainView:
         self.criar_botao_menu(frame_menu, 'Nuvem Compartilhada', 3, self.abrir_compartilhados)
         self.criar_botao_menu(frame_menu, 'Gestao FortesRH', 4, self.abrir_fortesrh)
         self.criar_botao_menu(frame_menu, 'Clientes Cancelados', 5, self.abrir_cancelamentos)
-        self.criar_botao_menu(frame_menu, 'Configurações', 6, self.abrir_configuracoes)
+        self.criar_botao_menu(frame_menu, 'Usuários Online', 6, self.abrir_usuarios_online)
+        self.criar_botao_menu(frame_menu, 'Configurações', 7, self.abrir_configuracoes)
+
+        # Espaçador flexível para ancorar o botão "Sobre" no rodapé da barra lateral
+        frame_menu.rowconfigure(8, weight=1)
+
+        btn_sobre = tk.Button(
+            frame_menu,
+            text="ⓘ  Sobre o Sistema",
+            font=("Segoe UI", 10, "bold"),
+            bg="#161b22",
+            fg="#adb5bd",
+            activebackground="#0d6efd",
+            activeforeground="#ffffff",
+            bd=1,
+            relief="solid",
+            cursor="hand2",
+            command=self.abrir_modal_sobre,
+        )
+        btn_sobre.grid(row=9, column=0, sticky="ew", padx=12, pady=(10, 18), ipady=6)
+        btn_sobre.bind("<Enter>", lambda e: btn_sobre.config(bg="#0d6efd", fg="#ffffff"))
+        btn_sobre.bind("<Leave>", lambda e: btn_sobre.config(bg="#161b22", fg="#adb5bd"))
 
         # --- ÁREA CENTRAL (Content) ---
         self.area_central = tk.Frame(frame_corpo, bg=self.branco_gelo)
@@ -84,14 +119,84 @@ class MainView:
         btn.grid(row=linha, column=0, sticky='ew', padx=10, pady=2)
 
     def limpar_area_central(self):
+        if getattr(self, "_after_id_online_refresh", None):
+            try:
+                self.root.after_cancel(self._after_id_online_refresh)
+            except Exception:
+                pass
+            self._after_id_online_refresh = None
+
         for widget in self.area_central.winfo_children():
             widget.destroy()
+
+    # ==========================================================
+    # MOTOR DE PRESENÇA E TELEMETRIA EM TEMPO REAL
+    # ==========================================================
+    def registrar_atividade_tempo_real(self, modulo: str, acao: str):
+        if getattr(self, "_sessao_encerrada", False):
+            return
+        self._modulo_presenca = modulo
+        self._acao_presenca = acao
+        login_u = getattr(self.usuario, "username", "")
+        nivel_u = getattr(self.usuario, "nivel_acesso", "TECNICO")
+
+        threading.Thread(
+            target=lambda: SessaoAtivaDAO().registrar_atividade(login_u, nivel_u, modulo, acao),
+            daemon=True,
+        ).start()
+
+    def _rastrear_modal(self, obj_view, modulo: str, acao_modal: str, acao_retorno: str):
+        self.registrar_atividade_tempo_real(modulo, acao_modal)
+        janela = getattr(obj_view, "janela", None)
+        if janela:
+            def _ao_fechar_modal(event):
+                if event.widget == janela and not getattr(self, "_sessao_encerrada", False):
+                    self.registrar_atividade_tempo_real(modulo, acao_retorno)
+            janela.bind("<Destroy>", _ao_fechar_modal, add="+")
+
+    def _iniciar_ciclo_heartbeat(self):
+        if getattr(self, "_sessao_encerrada", False):
+            return
+        login_u = getattr(self.usuario, "username", "")
+        nivel_u = getattr(self.usuario, "nivel_acesso", "TECNICO")
+        mod_u = self._modulo_presenca
+        acao_u = self._acao_presenca
+
+        threading.Thread(
+            target=lambda: SessaoAtivaDAO().enviar_heartbeat(login_u, nivel_u, mod_u, acao_u),
+            daemon=True,
+        ).start()
+
+        try:
+            self._after_id_heartbeat = self.root.after(12000, self._iniciar_ciclo_heartbeat)
+        except Exception:
+            pass
+
+    def _encerrar_presenca_local(self):
+        self._sessao_encerrada = True
+        for attr in ("_after_id_heartbeat", "_after_id_online_refresh"):
+            tid = getattr(self, attr, None)
+            if tid:
+                try:
+                    self.root.after_cancel(tid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        try:
+            SessaoAtivaDAO().encerrar_sessao(getattr(self.usuario, "username", ""))
+        except Exception:
+            pass
+
+    def _ao_fechar_janela(self):
+        self._encerrar_presenca_local()
+        self.root.destroy()
 
     # ==========================================================
     # MÓDULO: DASHBOARD DE INTELIGÊNCIA (BI)
     # ==========================================================
     def abrir_dashboard(self):
         self.limpar_area_central()
+        self.registrar_atividade_tempo_real('Dashboard (BI)', 'Analisando indicadores e métricas gerenciais')
 
         self.area_central.rowconfigure(0, weight=0)
         self.area_central.rowconfigure(1, weight=0)
@@ -559,6 +664,7 @@ class MainView:
         
     def abrir_dedicados(self):
         self.limpar_area_central()
+        self.registrar_atividade_tempo_real('Nuvem Dedicada', 'Consultando lista de clientes dedicados')
         
         ttk.Label(self.area_central, text="Módulo: Clientes Dedicados", style="Titulo.TLabel").grid(row=0, column=0, sticky="nw", pady=(0, 15))
         
@@ -594,16 +700,20 @@ class MainView:
         
         btn_novo = ttk.Button(frame_ferramentas, text="+ Cadastrar Novo", command=self.novo_dedicado)
         btn_novo.grid(row=0, column=2, padx=5)
+
+        btn_detalhes = ttk.Button(frame_ferramentas, text="Detalhar Cliente", command=self.detalhar_dedicado)
+        btn_detalhes.grid(row=0, column=3, padx=5)
         
         btn_editar = ttk.Button(frame_ferramentas, text="Editar Dados", command=self.editar_dedicado)
-        btn_editar.grid(row=0, column=3, padx=5)
+        btn_editar.grid(row=0, column=4, padx=5)
         
         btn_excluir = tk.Button(frame_ferramentas, text="Deletar", bg="#dc3545", fg="white", relief="flat", command=self.deletar_dedicado)
-        btn_excluir.grid(row=0, column=4, padx=5, ipady=3, ipadx=5)
+        btn_excluir.grid(row=0, column=5, padx=5, ipady=3, ipadx=5)
         
         colunas = ('ID', 'Cliente', 'CNPJ/CPF', 'Servidores', 'AD', 'Ambiente', 'VPN')
         self.tabela_dedicado = ttk.Treeview(self.area_central, columns=colunas, show='headings', selectmode='browse')
         self.tabela_dedicado.grid(row=2, column=0, sticky='nsew')
+        self.tabela_dedicado.bind('<Double-1>', lambda e: self.detalhar_dedicado())
         
         larguras = [50, 300, 150, 80, 150, 100, 50] 
         for i, col in enumerate(colunas):
@@ -648,6 +758,7 @@ class MainView:
     # ==========================================================
     def abrir_fortesrh(self):
         self.limpar_area_central()
+        self.registrar_atividade_tempo_real('Gestão FortesRH', 'Consultando ambientes do FortesRH')
 
         ttk.Label(
             self.area_central,
@@ -837,12 +948,13 @@ class MainView:
             self.var_ambiente_rh.set(tipo)
             self.reconstruir_tabela_fortesrh()
             from views.form_fortesrh_view import FormFortesRHView
-            FormFortesRHView(
+            modal = FormFortesRHView(
                 self.root,
                 tipo_ambiente=tipo,
                 tabela_atualizacao=self.carregar_tabela_fortesrh,
                 usuario_logado=self.usuario.username
             )
+            self._rastrear_modal(modal, "Gestão FortesRH", f"Cadastrando novo ambiente FortesRH ({tipo})", "Consultando ambientes do FortesRH")
 
         tk.Button(
             frame_opcoes,
@@ -873,32 +985,36 @@ class MainView:
         if not selecionado:
             messagebox.showwarning('Aviso', 'Selecione um registro na tabela para detalhar.')
             return
-        id_reg = self.tabela_rh.item(selecionado)['values'][0]
+        vals = self.tabela_rh.item(selecionado)['values']
+        id_reg, cli_rh = vals[0], vals[1]
 
         from views.form_fortesrh_view import FormFortesRHView
-        FormFortesRHView(
+        modal = FormFortesRHView(
             self.root,
             tipo_ambiente=self.var_ambiente_rh.get(),
             tabela_atualizacao=None,
             registro_id=id_reg,
             somente_leitura=True
         )
+        self._rastrear_modal(modal, "Gestão FortesRH", f"Visualizando FortesRH de '{cli_rh}' (ID #{id_reg})", "Consultando ambientes do FortesRH")
 
     def editar_fortesrh(self):
         selecionado = self.tabela_rh.selection()
         if not selecionado:
             messagebox.showwarning('Aviso', 'Selecione um registro na tabela para editar.')
             return
-        id_reg = self.tabela_rh.item(selecionado)['values'][0]
+        vals = self.tabela_rh.item(selecionado)['values']
+        id_reg, cli_rh = vals[0], vals[1]
 
         from views.form_fortesrh_view import FormFortesRHView
-        FormFortesRHView(
+        modal = FormFortesRHView(
             self.root,
             tipo_ambiente=self.var_ambiente_rh.get(),
             tabela_atualizacao=self.carregar_tabela_fortesrh,
             registro_id=id_reg,
             usuario_logado=self.usuario.username
         )
+        self._rastrear_modal(modal, "Gestão FortesRH", f"Editando FortesRH de '{cli_rh}' (ID #{id_reg})", "Consultando ambientes do FortesRH")
 
     def deletar_fortesrh(self):
         selecionado = self.tabela_rh.selection()
@@ -928,6 +1044,7 @@ class MainView:
     # ==========================================================
     def abrir_cancelamentos(self):
         self.limpar_area_central()
+        self.registrar_atividade_tempo_real('Clientes Cancelados', 'Consultando histórico de cancelamentos')
 
         ttk.Label(
             self.area_central,
@@ -1058,42 +1175,47 @@ class MainView:
 
     def novo_cancelado(self):
         from views.form_cancelado_view import FormCanceladoView
-        FormCanceladoView(
+        modal = FormCanceladoView(
             self.root,
             tabela_atualizacao=self.carregar_tabela_cancelados,
             usuario_logado=self.usuario.username
         )
+        self._rastrear_modal(modal, "Clientes Cancelados", "Registrando novo cancelamento de cliente", "Consultando histórico de cancelamentos")
 
     def detalhar_cancelado(self):
         selecionado = self.tabela_canc.selection()
         if not selecionado:
             messagebox.showwarning('Aviso', 'Selecione um registro na tabela para detalhar.')
             return
-        id_reg = self.tabela_canc.item(selecionado)['values'][0]
+        vals = self.tabela_canc.item(selecionado)['values']
+        id_reg, cli_c = vals[0], vals[5]
 
         from views.form_cancelado_view import FormCanceladoView
-        FormCanceladoView(
+        modal = FormCanceladoView(
             self.root,
             tabela_atualizacao=None,
             registro_id=id_reg,
             somente_leitura=True,
             usuario_logado=self.usuario.username
         )
+        self._rastrear_modal(modal, "Clientes Cancelados", f"Visualizando cancelamento de '{cli_c}' (ID #{id_reg})", "Consultando histórico de cancelamentos")
 
     def editar_cancelado(self):
         selecionado = self.tabela_canc.selection()
         if not selecionado:
             messagebox.showwarning('Aviso', 'Selecione um registro na tabela para editar.')
             return
-        id_reg = self.tabela_canc.item(selecionado)['values'][0]
+        vals = self.tabela_canc.item(selecionado)['values']
+        id_reg, cli_c = vals[0], vals[5]
 
         from views.form_cancelado_view import FormCanceladoView
-        FormCanceladoView(
+        modal = FormCanceladoView(
             self.root,
             tabela_atualizacao=self.carregar_tabela_cancelados,
             registro_id=id_reg,
             usuario_logado=self.usuario.username
         )
+        self._rastrear_modal(modal, "Clientes Cancelados", f"Editando cancelamento de '{cli_c}' (ID #{id_reg})", "Consultando histórico de cancelamentos")
 
     def deletar_cancelado(self):
         selecionado = self.tabela_canc.selection()
@@ -1121,6 +1243,7 @@ class MainView:
     # ==========================================================
     def abrir_configuracoes(self):
         self.limpar_area_central()
+        self.registrar_atividade_tempo_real('Configurações', 'Acessando configurações de conta / sistema')
 
         self.area_central.rowconfigure(0, weight=0)
         self.area_central.rowconfigure(1, weight=1)
@@ -1345,6 +1468,7 @@ class MainView:
 
     def fazer_logoff(self):
         if messagebox.askyesno("Sair", "Deseja realmente encerrar a sessão?"):
+            self._encerrar_presenca_local()
             LoggerAuditoria.registrar(self.usuario.username, "LOGOFF", "Encerrou a sessão no sistema.")
             try:
                 self.root.state('normal')
@@ -1386,11 +1510,12 @@ class MainView:
 
     def novo_dedicado(self):
         from views.form_cliente_view import FormClienteView
-        FormClienteView(
+        modal = FormClienteView(
             self.root,
             tabela_atualizacao=self.carregar_tabela_dedicados,
             usuario_logado=self.usuario.username
         )
+        self._rastrear_modal(modal, "Nuvem Dedicada", "Cadastrando novo cliente dedicado", "Consultando lista de clientes dedicados")
 
     def editar_dedicado(self):
         selecionado = self.tabela_dedicado.selection()
@@ -1399,14 +1524,16 @@ class MainView:
             return
         item = self.tabela_dedicado.item(selecionado)
         id_cliente = item['values'][0]
+        nome_cli = item['values'][1]
 
         from views.form_cliente_view import FormClienteView
-        FormClienteView(
+        modal = FormClienteView(
             self.root,
             tabela_atualizacao=self.carregar_tabela_dedicados,
             cliente_id=id_cliente,
             usuario_logado=self.usuario.username
         )
+        self._rastrear_modal(modal, "Nuvem Dedicada", f"Editando cliente dedicado '{nome_cli}' (ID #{id_cliente})", "Consultando lista de clientes dedicados")
 
     def detalhar_dedicado(self):
         selecionado = self.tabela_dedicado.selection()
@@ -1415,10 +1542,11 @@ class MainView:
             return
         item = self.tabela_dedicado.item(selecionado)
         id_cliente = item['values'][0]
-        
-        
+        nome_cli = item['values'][1]
+
         from views.form_cliente_view import FormClienteView
-        FormClienteView(self.root, tabela_atualizacao=None, cliente_id=id_cliente, somente_leitura=True)
+        modal = FormClienteView(self.root, tabela_atualizacao=None, cliente_id=id_cliente, somente_leitura=True)
+        self._rastrear_modal(modal, "Nuvem Dedicada", f"Visualizando ficha de '{nome_cli}' (ID #{id_cliente})", "Consultando lista de clientes dedicados")
 
     def deletar_dedicado(self):
         selecionado = self.tabela_dedicado.selection()
@@ -1447,6 +1575,7 @@ class MainView:
     # ==========================================================
     def abrir_compartilhados(self):
         self.limpar_area_central()
+        self.registrar_atividade_tempo_real('Nuvem Compartilhada', 'Consultando lista de clientes compartilhados')
 
         ttk.Label(self.area_central, text='Módulo: Clientes Compartilhados',
                   style='Titulo.TLabel').grid(row=0, column=0, sticky='nw', pady=(0, 15))
@@ -1499,6 +1628,7 @@ class MainView:
         colunas_compartilhado = ('ID', 'Razão Social', 'CNPJ/CPF', 'Mercado', 'Tipo de Nuvem', 'POD', 'Status')
         self.tabela_compartilhado = ttk.Treeview(self.area_central, columns=colunas_compartilhado, show='headings', selectmode='browse')
         self.tabela_compartilhado.grid(row=2, column=0, sticky='nsew')
+        self.tabela_compartilhado.bind('<Double-1>', lambda e: self.detalhar_compartilhado())
 
         larguras_colunas_compartilhado = [50, 300, 150, 100, 120, 60, 100]
         for i, col in enumerate(colunas_compartilhado):
@@ -1557,11 +1687,12 @@ class MainView:
 
     def novo_compartilhado(self):
         from views.form_compartilhado_view import FormCompartilhadoView
-        FormCompartilhadoView(
+        modal = FormCompartilhadoView(
             self.root,
             tabela_atualizacao=self.carregar_tabela_compartilhados,
             usuario_logado=self.usuario.username
         )
+        self._rastrear_modal(modal, "Nuvem Compartilhada", "Cadastrando novo cliente compartilhado", "Consultando lista de clientes compartilhados")
 
     def detalhar_compartilhado(self):
         selecionado = self.tabela_compartilhado.selection()
@@ -1570,9 +1701,11 @@ class MainView:
             return
         item = self.tabela_compartilhado.item(selecionado)
         id_cliente = item['values'][0]
+        razao_cli = item['values'][1]
 
         from views.form_compartilhado_view import FormCompartilhadoView
-        FormCompartilhadoView(self.root, tabela_atualizacao=None, cliente_id=id_cliente, somente_leitura=True)
+        modal = FormCompartilhadoView(self.root, tabela_atualizacao=None, cliente_id=id_cliente, somente_leitura=True)
+        self._rastrear_modal(modal, "Nuvem Compartilhada", f"Visualizando ficha de '{razao_cli}' (ID #{id_cliente})", "Consultando lista de clientes compartilhados")
 
     def editar_compartilhado(self):
         selecionado = self.tabela_compartilhado.selection()
@@ -1581,14 +1714,16 @@ class MainView:
             return
         item = self.tabela_compartilhado.item(selecionado)
         id_cliente = item['values'][0]
+        razao_cli = item['values'][1]
 
         from views.form_compartilhado_view import FormCompartilhadoView
-        FormCompartilhadoView(
+        modal = FormCompartilhadoView(
             self.root,
             tabela_atualizacao=self.carregar_tabela_compartilhados,
             cliente_id=id_cliente,
             usuario_logado=self.usuario.username
         )
+        self._rastrear_modal(modal, "Nuvem Compartilhada", f"Editando cliente '{razao_cli}' (ID #{id_cliente})", "Consultando lista de clientes compartilhados")
 
     def deletar_compartilhado(self):
         selecionado = self.tabela_compartilhado.selection()
@@ -1610,3 +1745,301 @@ class MainView:
                 self.carregar_tabela_compartilhados()
             except Exception as e:
                 messagebox.showerror("Erro", f"Não foi possível excluir o cliente. Detalhes:\n{e}")
+
+    # ==========================================================
+    # MÓDULO: USUÁRIOS ONLINE E ATIVIDADE EM TEMPO REAL
+    # ==========================================================
+    def abrir_usuarios_online(self):
+        self.limpar_area_central()
+        self.registrar_atividade_tempo_real(
+            "Usuários Online", "Acompanhando painel de atividades da equipe em tempo real"
+        )
+
+        self.area_central.rowconfigure(0, weight=0)
+        self.area_central.rowconfigure(1, weight=0)
+        self.area_central.rowconfigure(2, weight=1)
+        self.area_central.columnconfigure(0, weight=1)
+
+        eh_master = str(getattr(self.usuario, "nivel_acesso", "")).upper().strip() == "MASTER"
+
+        # Cabeçalho
+        frame_header = tk.Frame(self.area_central, bg=self.branco_gelo)
+        frame_header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 15))
+        frame_header.columnconfigure(0, weight=1)
+
+        bloco_esq = tk.Frame(frame_header, bg=self.branco_gelo)
+        bloco_esq.grid(row=0, column=0, sticky="w")
+
+        ttk.Label(
+            bloco_esq,
+            text="Usuários Online e Atividade em Tempo Real",
+            style="Titulo.TLabel",
+        ).pack(anchor="w")
+
+        subtitulo_visibilidade = (
+            "● Ao Vivo (atualização automática a cada 5s)  |  Visão MASTER: visualizando toda a operação (contas MASTER estão invisíveis para N2 e Técnicos)."
+            if eh_master
+            else "● Ao Vivo (atualização automática a cada 5s)  |  Acompanhe em tempo real o que cada colega da operação está realizando."
+        )
+        tk.Label(
+            bloco_esq,
+            text=subtitulo_visibilidade,
+            font=("Segoe UI", 9, "bold"),
+            bg=self.branco_gelo,
+            fg="#198754",
+        ).pack(anchor="w", pady=(3, 0))
+
+        btn_atualizar = tk.Button(
+            frame_header,
+            text="🔄 Atualizar Agora",
+            font=("Segoe UI", 9, "bold"),
+            bg="#0d6efd",
+            fg="white",
+            bd=0,
+            cursor="hand2",
+            command=lambda: self._atualizar_painel_online(agendar_proximo=False),
+        )
+        btn_atualizar.grid(row=0, column=1, sticky="e", ipadx=12, ipady=5)
+
+        # Container de Cards KPI no topo
+        self.frame_kpis_online = tk.Frame(self.area_central, bg=self.branco_gelo)
+        self.frame_kpis_online.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(0, 15))
+
+        # Tabela Treeview em Tempo Real
+        colunas = (
+            "Status",
+            "Utilizador",
+            "Perfil",
+            "Módulo Atual",
+            "O que está realizando agora",
+            "Estação / IP",
+            "Online Desde",
+            "Último Sinal",
+        )
+        larguras = [85, 200, 130, 150, 340, 165, 95, 95]
+
+        self.tabela_online = ttk.Treeview(
+            self.area_central, columns=colunas, show="headings", selectmode="browse"
+        )
+        self.tabela_online.grid(row=2, column=0, sticky="nsew")
+
+        for i, col in enumerate(colunas):
+            self.tabela_online.heading(col, text=col)
+            ancora = "w" if col == "O que está realizando agora" else "center"
+            esticar = col == "O que está realizando agora"
+            self.tabela_online.column(
+                col, width=larguras[i], minwidth=larguras[i], stretch=esticar, anchor=ancora
+            )
+
+        sb_online = ttk.Scrollbar(
+            self.area_central, orient="vertical", command=self.tabela_online.yview
+        )
+        self.tabela_online.configure(yscrollcommand=sb_online.set)
+        sb_online.grid(row=2, column=1, sticky="ns")
+
+        self._atualizar_painel_online(agendar_proximo=True)
+
+    def _atualizar_painel_online(self, agendar_proximo=True):
+        if getattr(self, "_sessao_encerrada", False):
+            return
+        if not hasattr(self, "tabela_online") or not self.tabela_online.winfo_exists():
+            return
+
+        nivel_obs = str(getattr(self.usuario, "nivel_acesso", "TECNICO")).upper().strip()
+        eh_master = nivel_obs == "MASTER"
+        meu_login = str(getattr(self.usuario, "username", "")).lower().strip()
+
+        ativos = SessaoAtivaDAO().listar_usuarios_ativos(nivel_obs)
+
+        # Preserva seleção atual durante o auto-refresh
+        usuario_selecionado = None
+        sel_atual = self.tabela_online.selection()
+        if sel_atual:
+            vals_sel = self.tabela_online.item(sel_atual[0])["values"]
+            if len(vals_sel) >= 2:
+                usuario_selecionado = str(vals_sel[1]).replace(" (Você)", "").strip().lower()
+
+        # Reconstrói Cards de Contagem (sem vazar contagem de MASTER para N2/TECNICO!)
+        for w in self.frame_kpis_online.winfo_children():
+            w.destroy()
+
+        qtd_total = len(ativos)
+        qtd_master = sum(1 for u in ativos if u["perfil"] == "MASTER")
+        qtd_n2 = sum(1 for u in ativos if u["perfil"] == "N2")
+        qtd_tec = sum(1 for u in ativos if u["perfil"] not in ("MASTER", "N2"))
+
+        if eh_master:
+            cards_cfg = [
+                ("Total Geral Online", str(qtd_total), "Sessões ativas no momento", "#0d6efd"),
+                ("MASTER (Modo Invisível)", str(qtd_master), "Ocultos para N2 e Técnicos", "#6f42c1"),
+                ("Analistas N2 Ativos", str(qtd_n2), "Em operação agora", "#198754"),
+                ("Técnicos Ativos", str(qtd_tec), "Em atendimento agora", "#0dcaf0"),
+            ]
+        else:
+            cards_cfg = [
+                ("Equipe Online Agora", str(qtd_total), "Colegas ativos na operação", "#0d6efd"),
+                ("Analistas N2 Ativos", str(qtd_n2), "Em operação agora", "#198754"),
+                ("Técnicos Ativos", str(qtd_tec), "Em atendimento agora", "#0dcaf0"),
+            ]
+
+        total_cols = len(cards_cfg)
+        for idx, (tit, val, sub, cor) in enumerate(cards_cfg):
+            self.frame_kpis_online.columnconfigure(idx, weight=1)
+            self._criar_card_kpi(self.frame_kpis_online, idx, total_cols, tit, val, sub, cor)
+
+        # Atualiza linhas da tabela
+        for item in self.tabela_online.get_children():
+            self.tabela_online.delete(item)
+
+        for u in ativos:
+            eh_voce = u["usuario"].lower().strip() == meu_login
+            nome_exibicao = f"{u['usuario']} (Você)" if eh_voce else u["usuario"]
+
+            perfil_exibicao = u["perfil"]
+            if eh_master and u["perfil"] == "MASTER":
+                perfil_exibicao = "MASTER (Invisível)"
+
+            segs = u["segundos_atras"]
+            sinal_txt = "Agora" if segs <= 5 else f"há {segs}s ({u['ultimo_sinal']})"
+
+            iid = self.tabela_online.insert(
+                "",
+                "end",
+                values=(
+                    "🟢 Online",
+                    nome_exibicao,
+                    perfil_exibicao,
+                    u["modulo"],
+                    u["acao"],
+                    u["estacao"],
+                    u["inicio"],
+                    sinal_txt,
+                ),
+            )
+            if usuario_selecionado and u["usuario"].lower().strip() == usuario_selecionado:
+                self.tabela_online.selection_set(iid)
+
+        if agendar_proximo:
+            if getattr(self, "_after_id_online_refresh", None):
+                try:
+                    self.root.after_cancel(self._after_id_online_refresh)
+                except Exception:
+                    pass
+            self._after_id_online_refresh = self.root.after(
+                5000, lambda: self._atualizar_painel_online(agendar_proximo=True)
+            )
+
+
+    # ==========================================================
+    # MODAL INSTITUCIONAL: SOBRE O SISTEMA
+    # ==========================================================
+    def abrir_modal_sobre(self):
+        import os
+        import platform
+        from util.caminhos import caminho_recurso
+
+        janela_sobre = tk.Toplevel(self.root)
+        janela_sobre.title("Sobre o Proton ERP")
+        janela_sobre.geometry("540x490")
+        janela_sobre.configure(bg="#0b0e14")
+        janela_sobre.resizable(False, False)
+        janela_sobre.grab_set()
+        janela_sobre.focus_force()
+
+        janela_sobre.update_idletasks()
+        x = (janela_sobre.winfo_screenwidth() // 2) - (540 // 2)
+        y = (janela_sobre.winfo_screenheight() // 2) - (490 // 2)
+        janela_sobre.geometry(f"+{x}+{y}")
+
+        # Cabeçalho escuro institucional
+        header = tk.Frame(janela_sobre, bg="#0b0e14", padx=25, pady=18)
+        header.pack(fill="x")
+
+        caminho_icone = caminho_recurso(os.path.join("images", "icone.png"))
+        if os.path.exists(caminho_icone):
+            try:
+                self._img_sobre_logo = tk.PhotoImage(file=caminho_icone).subsample(4, 4)
+                tk.Label(header, image=self._img_sobre_logo, bg="#0b0e14").pack(side="left", padx=(0, 14))
+            except Exception:
+                pass
+
+        bloco_tit = tk.Frame(header, bg="#0b0e14")
+        bloco_tit.pack(side="left", fill="x")
+
+        tk.Label(
+            bloco_tit,
+            text="PROTON ERP",
+            font=("Segoe UI", 18, "bold"),
+            bg="#0b0e14",
+            fg="#ffffff",
+        ).pack(anchor="w")
+
+        tk.Label(
+            bloco_tit,
+            text="Cloud & Infrastructure Management  •  Versão 1.0",
+            font=("Segoe UI", 9),
+            bg="#0b0e14",
+            fg="#9ca3af",
+        ).pack(anchor="w", pady=(2, 0))
+
+        # Corpo claro com ficha técnica
+        corpo = tk.Frame(janela_sobre, bg="#ffffff", padx=28, pady=20)
+        corpo.pack(fill="both", expand=True)
+        corpo.columnconfigure(1, weight=1)
+
+        versao_py = platform.python_version()
+        ficha_tecnica = [
+            ("Desenvolvido por:", "Gabriel Levi — © GL Automações e Systems"),
+            ("Coordenador de Equipe:", "Paulo Teixeira"),
+            ("Ativo / Unidade:", "Setor Suporte Tecnologia"),
+            ("Empresa Licenciada:", "Fortes Tecnologia"),
+            ("Motor de Execução:", f"Python {versao_py} + PostgreSQL"),
+            ("Interface Gráfica:", "Tkinter / TTK (Tema: vista)"),
+        ]
+
+        for idx, (rotulo, valor) in enumerate(ficha_tecnica):
+            tk.Label(
+                corpo,
+                text=rotulo,
+                font=("Segoe UI", 9, "bold"),
+                bg="#ffffff",
+                fg="#6c757d",
+            ).grid(row=idx, column=0, sticky="w", pady=6, padx=(0, 12))
+
+            tk.Label(
+                corpo,
+                text=valor,
+                font=("Segoe UI", 10, "bold" if idx in (0, 3) else "normal"),
+                bg="#ffffff",
+                fg="#212529",
+            ).grid(row=idx, column=1, sticky="w", pady=6)
+
+        tk.Frame(corpo, bg="#dee2e6", height=1).grid(
+            row=len(ficha_tecnica), column=0, columnspan=2, sticky="ew", pady=(14, 12)
+        )
+
+        # Rodapé de Direitos Autorais e Botão Fechar
+        rodape = tk.Frame(corpo, bg="#ffffff")
+        rodape.grid(row=len(ficha_tecnica) + 1, column=0, columnspan=2, sticky="ew")
+
+        tk.Label(
+            rodape,
+            text="© 2026 GL Automações e Systems.\nTodos os direitos reservados.",
+            font=("Segoe UI", 8),
+            bg="#ffffff",
+            fg="#6c757d",
+            justify="left",
+        ).pack(side="left")
+
+        tk.Button(
+            rodape,
+            text="Fechar",
+            font=("Segoe UI", 9, "bold"),
+            bg="#0d6efd",
+            fg="#ffffff",
+            bd=0,
+            cursor="hand2",
+            command=janela_sobre.destroy,
+        ).pack(side="right", ipadx=18, ipady=5)
+
+        janela_sobre.bind("<Escape>", lambda e: janela_sobre.destroy())
