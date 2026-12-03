@@ -269,8 +269,8 @@ class UsuarioDAO:
 
     def alterar_propria_senha(self, id_usuario, username, nova_senha_pura, origem_acao="ALTERAR_SENHA"):
         """
-        Atualiza a senha pessoal do utilizador com hash bcrypt e garante status 'ATIVO'
-        (concluindo também o fluxo obrigatório de PRIMEIRO_ACESSO).
+        Atualiza a senha pessoal do utilizador com hash bcrypt e grava definitivamente
+        status = 'ATIVO' no banco (evitando repetir tela de primeiro acesso em novas builds).
         """
         conexao = DatabaseConnection.get_connection()
         if not conexao:
@@ -278,11 +278,30 @@ class UsuarioDAO:
 
         try:
             cursor = conexao.cursor()
+            # Garante que a coluna status existe e comporta 'PRIMEIRO_ACESSO' / 'ATIVO'
+            cursor.execute(
+                "ALTER TABLE usuarios_sistema ADD COLUMN IF NOT EXISTS status VARCHAR(30) DEFAULT 'ATIVO';"
+            )
+            col_login = self._obter_coluna_login(cursor)
             senha_hash = Seguranca.hash_senha(nova_senha_pura)
+
             cursor.execute(
                 "UPDATE usuarios_sistema SET senha = %s, status = 'ATIVO' WHERE id = %s",
                 (senha_hash, id_usuario)
             )
+            # Fallback por username/email caso id_usuario venha nulo/0
+            if cursor.rowcount == 0 and username:
+                termo = str(username).strip()
+                cursor.execute(
+                    f"""
+                    UPDATE usuarios_sistema
+                    SET senha = %s, status = 'ATIVO'
+                    WHERE LOWER({col_login}) = LOWER(%s)
+                       OR LOWER(SPLIT_PART({col_login}, '@', 1)) = LOWER(%s)
+                    """,
+                    (senha_hash, termo, termo)
+                )
+
             conexao.commit()
             cursor.close()
 

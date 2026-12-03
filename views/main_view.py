@@ -1,10 +1,18 @@
+import os
+import time
+import subprocess
 import threading
 import tkinter as tk
 from tkinter import ttk, messagebox
 from util.logger import LoggerAuditoria
+from util.caminhos import caminho_gravavel
+from util.atualizador import GerenciadorAtualizacao
 from dao.sessao_ativa_dao import SessaoAtivaDAO
 
 class MainView:
+    # Tempo limite de inatividade (em segundos) para auto-logoff de segurança (10 minutos = 600s)
+    TEMPO_INATIVIDADE_SEGUNDOS = 600
+
     def __init__(self, root, usuario):
         self.root = root
         self.usuario = usuario
@@ -35,11 +43,19 @@ class MainView:
         self._acao_presenca = "Iniciando sessão no sistema"
         self._after_id_heartbeat = None
         self._after_id_online_refresh = None
+        self._after_id_inatividade = None
+        self._after_id_update_check = None
+        self._ultima_interacao = time.monotonic()
+        self._update_ja_notificado = False
+        self._info_update_disponivel = None
 
         self.root.protocol("WM_DELETE_WINDOW", self._ao_fechar_janela)
 
         self.construir_interface()
+        self._configurar_monitor_inatividade()
         self._iniciar_ciclo_heartbeat()
+        # Verifica se há nova versão disponível 2.5s após carregar o Dashboard (em background)
+        self._after_id_update_check = self.root.after(2500, self._iniciar_verificacao_update)
 
     def construir_interface(self):
         self.root.rowconfigure(0, weight=0) 
@@ -47,21 +63,55 @@ class MainView:
         self.root.columnconfigure(0, weight=1)
 
         # 1. CABEÇALHO (Top Bar)
-        frame_topo = tk.Frame(self.root, bg='#1e2229', height=40)
+        frame_topo = tk.Frame(self.root, bg='#1e2229', height=42)
         frame_topo.grid(row=0, column=0, sticky='nsew')
-        frame_topo.columnconfigure(0, weight=1) 
-        frame_topo.columnconfigure(1, weight=0) 
-        frame_topo.columnconfigure(2, weight=0) 
+        frame_topo.columnconfigure(0, weight=1)
         frame_topo.rowconfigure(0, weight=1)
-        
+
+        # Badge clicável de Nova Atualização (fica oculto até detectar versão nova)
+        self.btn_badge_update = tk.Button(
+            frame_topo,
+            text="🔔 Atualização Disponível!",
+            bg="#ffc107",
+            fg="#212529",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            cursor="hand2",
+            command=self._exibir_popup_atualizacao,
+        )
+
         lbl_status = tk.Label(frame_topo, text="●", bg="#1e2229", fg="#20c997", font=("Segoe UI", 14))
-        lbl_status.grid(row=0, column=1, padx=(20, 5))
-        
-        lbl_sessao = tk.Label(frame_topo, text=f'Sessão Ativa: {self.usuario.username}', bg="#1e2229", fg="white", font=("Segoe UI", 10, "bold"))
-        lbl_sessao.grid(row=0, column=2, sticky="w")
-        
-        btn_sair = tk.Button(frame_topo, text="Sair / Logoff", bg="#dc3545", fg="white", font=("Segoe UI", 9, "bold"), relief="flat", cursor="hand2", command=self.fazer_logoff)
-        btn_sair.grid(row=0, column=3, padx=(20, 20), pady=5, sticky='e')
+        lbl_status.grid(row=0, column=2, padx=(15, 5))
+
+        lbl_sessao = tk.Label(
+            frame_topo,
+            text=f'Sessão Ativa: {self.usuario.username}',
+            bg="#1e2229",
+            fg="white",
+            font=("Segoe UI", 10, "bold"),
+        )
+        lbl_sessao.grid(row=0, column=3, sticky="w")
+
+        self.lbl_ociosidade = tk.Label(
+            frame_topo,
+            text="",
+            bg="#1e2229",
+            fg="#ffc107",
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.lbl_ociosidade.grid(row=0, column=4, padx=(12, 0))
+
+        btn_sair = tk.Button(
+            frame_topo,
+            text="Sair / Logoff",
+            bg="#dc3545",
+            fg="white",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            cursor="hand2",
+            command=self.fazer_logoff,
+        )
+        btn_sair.grid(row=0, column=5, padx=(16, 20), pady=5, sticky='e')
 
         # 2. CORPO (Menu Lateral e Área Central)
         frame_corpo = tk.Frame(self.root, bg=self.branco_gelo)
@@ -174,7 +224,12 @@ class MainView:
 
     def _encerrar_presenca_local(self):
         self._sessao_encerrada = True
-        for attr in ("_after_id_heartbeat", "_after_id_online_refresh"):
+        for attr in (
+            "_after_id_heartbeat",
+            "_after_id_online_refresh",
+            "_after_id_inatividade",
+            "_after_id_update_check",
+        ):
             tid = getattr(self, attr, None)
             if tid:
                 try:
@@ -186,6 +241,228 @@ class MainView:
             SessaoAtivaDAO().encerrar_sessao(getattr(self.usuario, "username", ""))
         except Exception:
             pass
+
+    # ==========================================================
+    # MONITOR DE INATIVIDADE (AUTO-LOGOFF PARA PROTEGER O BANCO)
+    # ==========================================================
+    def _configurar_monitor_inatividade(self):
+        self._ultima_interacao = time.monotonic()
+
+        def _registrar_interacao(event=None):
+            if getattr(self, "_sessao_encerrada", False):
+                return
+            self._ultima_interacao = time.monotonic()
+            if hasattr(self, "lbl_ociosidade") and self.lbl_ociosidade.winfo_exists():
+                if self.lbl_ociosidade.cget("text"):
+                    self.lbl_ociosidade.config(text="")
+
+        for seq in ("<Any-KeyPress>", "<Any-ButtonPress>", "<MouseWheel>", "<Motion>"):
+            self.root.bind_all(seq, _registrar_interacao, add="+")
+
+        self._verificar_ciclo_inatividade()
+
+    def _verificar_ciclo_inatividade(self):
+        if getattr(self, "_sessao_encerrada", False):
+            return
+
+        decorrido = time.monotonic() - self._ultima_interacao
+        restante = int(self.TEMPO_INATIVIDADE_SEGUNDOS - decorrido)
+
+        if restante <= 0:
+            self._deslogar_por_inatividade()
+            return
+
+        # Avisa discretamente no topo quando faltar 60 segundos ou menos para expirar
+        if restante <= 60 and hasattr(self, "lbl_ociosidade") and self.lbl_ociosidade.winfo_exists():
+            self.lbl_ociosidade.config(text=f"⏳ Inativo (logout em {restante}s)")
+
+        try:
+            self._after_id_inatividade = self.root.after(2000, self._verificar_ciclo_inatividade)
+        except Exception:
+            pass
+
+    def _deslogar_por_inatividade(self):
+        if getattr(self, "_sessao_encerrada", False):
+            return
+
+        minutos = max(1, self.TEMPO_INATIVIDADE_SEGUNDOS // 60)
+        self._encerrar_presenca_local()
+        LoggerAuditoria.registrar(
+            self.usuario.username,
+            "LOGOFF_INATIVIDADE",
+            f"Sessão encerrada automaticamente após {minutos} min de inatividade.",
+        )
+
+        try:
+            self.root.state("normal")
+        except Exception:
+            pass
+
+        for widget in list(self.root.winfo_children()):
+            try:
+                widget.destroy()
+            except Exception:
+                pass
+
+        # Se havia atualização agendada, já aproveita o logoff automático para atualizar!
+        arq_flag = caminho_gravavel("update_pendente.flag")
+        if os.path.exists(arq_flag):
+            for exe in (
+                caminho_gravavel("Instalador_Proton.exe"),
+                r"C:\Proton_ERP\Instalador_Proton.exe",
+                GerenciadorAtualizacao.INSTALADOR_REDE,
+            ):
+                if os.path.exists(exe):
+                    subprocess.Popen([exe, "--auto"], cwd=os.path.dirname(exe))
+                    self.root.destroy()
+                    return
+
+        from views.login_view import LoginView
+        LoginView(self.root)
+        messagebox.showinfo(
+            "Sessão Expirada por Inatividade",
+            f"Sua sessão ficou inativa por {minutos} minutos e foi desconectada automaticamente "
+            "para segurança e economia de recursos do servidor.\n\n"
+            "Faça login novamente para continuar.",
+            parent=self.root,
+        )
+
+    # ==========================================================
+    # VERIFICADOR DE ATUALIZAÇÃO EM BACKGROUND + POP-UP AMIGÁVEL
+    # ==========================================================
+    def _iniciar_verificacao_update(self):
+        if getattr(self, "_sessao_encerrada", False):
+            return
+
+        def _worker():
+            info = GerenciadorAtualizacao.verificar_atualizacao_disponivel()
+            if info.get("disponivel") and not getattr(self, "_sessao_encerrada", False):
+                self.root.after(0, lambda: self._ao_detectar_atualizacao(info))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        # Revalida silenciosamente a cada 15 minutos caso saia uma release durante o expediente
+        try:
+            self._after_id_update_check = self.root.after(900000, self._iniciar_verificacao_update)
+        except Exception:
+            pass
+
+    def _ao_detectar_atualizacao(self, info: dict):
+        if getattr(self, "_sessao_encerrada", False):
+            return
+
+        self._info_update_disponivel = info
+
+        # Agenda flag para que no próximo login/abertura o Proton atualize automaticamente!
+        try:
+            with open(caminho_gravavel("update_pendente.flag"), "w", encoding="utf-8") as f:
+                f.write(str(info.get("versao_remota", "nova")))
+        except Exception:
+            pass
+
+        if hasattr(self, "btn_badge_update") and self.btn_badge_update.winfo_exists():
+            self.btn_badge_update.config(text=f"🔔 Nova Versão ({info['versao_remota']})")
+            self.btn_badge_update.grid(row=0, column=1, padx=(10, 5), pady=5, ipadx=8)
+
+        if not self._update_ja_notificado:
+            self._update_ja_notificado = True
+            self._exibir_popup_atualizacao()
+
+    def _exibir_popup_atualizacao(self):
+        info = self._info_update_disponivel or {}
+        v_atual = info.get("versao_local", GerenciadorAtualizacao.VERSAO_SISTEMA)
+        v_nova = info.get("versao_remota", "Nova Versão")
+        notas = info.get("notas", "Melhorias gerais de desempenho e correções.")
+
+        pop = tk.Toplevel(self.root)
+        pop.title("Nova Atualização Disponível — Proton ERP")
+        pop.geometry("500x310")
+        pop.configure(bg="#0b0e14")
+        pop.resizable(False, False)
+        pop.grab_set()
+        pop.focus_force()
+
+        pop.update_idletasks()
+        x = (pop.winfo_screenwidth() // 2) - (500 // 2)
+        y = (pop.winfo_screenheight() // 2) - (310 // 2)
+        pop.geometry(f"+{x}+{y}")
+
+        topo = tk.Frame(pop, bg="#0b0e14", padx=22, pady=14)
+        topo.pack(fill="x")
+        tk.Label(
+            topo,
+            text="🚀 Nova Atualização Disponível!",
+            font=("Segoe UI", 14, "bold"),
+            bg="#0b0e14",
+            fg="#ffffff",
+        ).pack(anchor="w")
+        tk.Label(
+            topo,
+            text=f"Versão instalada: v{v_atual}   ➜   Disponível: {v_nova}",
+            font=("Segoe UI", 9),
+            bg="#0b0e14",
+            fg="#ffc107",
+        ).pack(anchor="w", pady=(2, 0))
+
+        corpo = tk.Frame(pop, bg="#ffffff", padx=22, pady=18)
+        corpo.pack(fill="both", expand=True)
+
+        tk.Label(
+            corpo,
+            text=(
+                f"Notas da versão: {notas}\n\n"
+                "Você pode continuar seu trabalho tranquilamente! A atualização já ficou "
+                "agendada e será aplicada automaticamente no seu próximo login/abertura, "
+                "ou você pode atualizar agora mesmo."
+            ),
+            font=("Segoe UI", 9),
+            bg="#ffffff",
+            fg="#212529",
+            justify="left",
+            wraplength=450,
+        ).pack(anchor="w", fill="x")
+
+        rodape = tk.Frame(corpo, bg="#ffffff")
+        rodape.pack(side="bottom", fill="x", pady=(14, 0))
+
+        tk.Button(
+            rodape,
+            text="Atualizar no Próximo Login",
+            font=("Segoe UI", 9, "bold"),
+            bg="#e9ecef",
+            fg="#212529",
+            bd=0,
+            cursor="hand2",
+            command=pop.destroy,
+        ).pack(side="left", ipadx=12, ipady=6)
+
+        def _atualizar_agora():
+            pop.destroy()
+            self._encerrar_presenca_local()
+            for exe in (
+                caminho_gravavel("Instalador_Proton.exe"),
+                r"C:\Proton_ERP\Instalador_Proton.exe",
+                GerenciadorAtualizacao.INSTALADOR_REDE,
+            ):
+                if os.path.exists(exe):
+                    subprocess.Popen([exe, "--auto"], cwd=os.path.dirname(exe))
+                    self.root.destroy()
+                    return
+            messagebox.showwarning(
+                "Atualizador Não Encontrado",
+                "Não foi possível localizar o 'Instalador_Proton.exe'. Verifique sua conexão com a rede.",
+            )
+
+        tk.Button(
+            rodape,
+            text="Atualizar Agora ⚡",
+            font=("Segoe UI", 9, "bold"),
+            bg="#198754",
+            fg="#ffffff",
+            bd=0,
+            cursor="hand2",
+            command=_atualizar_agora,
+        ).pack(side="right", ipadx=14, ipady=6)
 
     def _ao_fechar_janela(self):
         self._encerrar_presenca_local()
@@ -1470,6 +1747,20 @@ class MainView:
         if messagebox.askyesno("Sair", "Deseja realmente encerrar a sessão?"):
             self._encerrar_presenca_local()
             LoggerAuditoria.registrar(self.usuario.username, "LOGOFF", "Encerrou a sessão no sistema.")
+
+            # Se já havia atualização agendada, aplica automaticamente antes do próximo login!
+            arq_flag = caminho_gravavel("update_pendente.flag")
+            if os.path.exists(arq_flag):
+                for exe in (
+                    caminho_gravavel("Instalador_Proton.exe"),
+                    r"C:\Proton_ERP\Instalador_Proton.exe",
+                    GerenciadorAtualizacao.INSTALADOR_REDE,
+                ):
+                    if os.path.exists(exe):
+                        subprocess.Popen([exe, "--auto"], cwd=os.path.dirname(exe))
+                        self.root.destroy()
+                        return
+
             try:
                 self.root.state('normal')
             except Exception:

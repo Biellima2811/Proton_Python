@@ -1,12 +1,15 @@
 import os
+import shutil
+import subprocess
 import tkinter as tk
 from tkinter import ttk, messagebox
 from util.caminhos import caminho_recurso, caminho_gravavel
 from util.database import DatabaseConnection
+from util.atualizador import GerenciadorAtualizacao
 
 
 class SplashView:
-    VERSAO_ATUAL = "v1.0.0"
+    VERSAO_ATUAL = f"v{GerenciadorAtualizacao.VERSAO_SISTEMA}"
 
     def __init__(self, root: tk.Tk, ao_concluir_callback):
         self.root = root
@@ -16,7 +19,7 @@ class SplashView:
         self.root.withdraw()
 
         self.splash = tk.Toplevel(self.root)
-        self.splash.overrideredirect(True)  # Sem barra de título do Windows
+        self.splash.overrideredirect(True)
         self.splash.configure(bg='#0b0e14')
 
         largura, altura = 520, 310
@@ -30,13 +33,12 @@ class SplashView:
         self.var_progresso = tk.DoubleVar(value=5)
 
         self._construir_interface()
-        self.splash.after(250, self._etapa_1_arquivos)
+        self.splash.after(200, self._etapa_0_verificar_update_agendado)
 
     def _construir_interface(self):
         borda = tk.Frame(self.splash, bg='#0b0e14', highlightbackground='#1f2937', highlightthickness=2)
         borda.pack(fill='both', expand=True)
 
-        # Logo opcional
         caminho_icone = caminho_recurso(os.path.join('images', 'icone.png'))
         if os.path.exists(caminho_icone):
             try:
@@ -57,7 +59,6 @@ class SplashView:
             font=('Segoe UI', 9), bg='#0b0e14', fg='#9ca3af'
         ).pack(pady=(2, 22))
 
-        # Barra de progresso estilizada
         estilo = ttk.Style()
         estilo.configure(
             'Splash.Horizontal.TProgressbar',
@@ -87,15 +88,39 @@ class SplashView:
         self.splash.update_idletasks()
 
     # ---------------------------------------------------------
-    # PIPELINE DE VERIFICAÇÃO DE INICIALIZAÇÃO
+    # ETAPA 0: SE HOUVER ATUALIZAÇÃO AGENDADA NO LOGIN ANTERIOR
     # ---------------------------------------------------------
+    def _etapa_0_verificar_update_agendado(self):
+        arq_flag = caminho_gravavel("update_pendente.flag")
+        if os.path.exists(arq_flag):
+            self._atualizar(15, "Aplicando atualização agendada do Proton ERP...")
+            try:
+                os.remove(arq_flag)
+            except OSError:
+                pass
+
+            candidatos = [
+                caminho_gravavel("Instalador_Proton.exe"),
+                r"C:\Proton_ERP\Instalador_Proton.exe",
+                GerenciadorAtualizacao.INSTALADOR_REDE,
+            ]
+            for exe in candidatos:
+                if os.path.exists(exe):
+                    try:
+                        subprocess.Popen([exe, "--auto"], cwd=os.path.dirname(exe))
+                        self.root.destroy()
+                        return
+                    except Exception:
+                        continue
+
+        self.splash.after(150, self._etapa_1_arquivos)
+
     def _etapa_1_arquivos(self):
-        self._atualizar(25, 'Verificando integridade dos arquivos e dependências...')
+        self._atualizar(30, 'Verificando integridade dos arquivos e dependências...')
 
         dependencias_ok = True
         faltando = []
 
-        # Checa pacotes essenciais empacotados
         for mod in ('psycopg2', 'bcrypt', 'ttkthemes'):
             try:
                 __import__(mod)
@@ -103,34 +128,36 @@ class SplashView:
                 dependencias_ok = False
                 faltando.append(f'Biblioteca: {mod}')
 
-        # Checa pasta/ícone visual (aviso não bloqueante se faltar apenas imagem, mas valida estrutura)
-        caminho_icone = caminho_recurso(os.path.join('images', 'icone.png'))
-        if not os.path.exists(caminho_icone):
-            LoggerAviso = f'Recurso visual ausente: {caminho_icone}'
-            from util.logger import LoggerAuditoria
-            LoggerAuditoria.erro(LoggerAviso)
-
         if not dependencias_ok:
             self.splash.attributes('-topmost', False)
             messagebox.showerror(
                 'Erro de Integridade',
                 'Arquivos essenciais da instalação estão ausentes ou corrompidos:\n\n'
                 + '\n'.join(faltando)
-                + '\n\nReinstale ou sincronize novamente a pasta do Proton.',
+                + '\n\nExecute o Instalador_Proton.exe para sincronizar.',
                 parent=self.splash
             )
             self.root.destroy()
             return
 
-        self.splash.after(250, self._etapa_2_config_banco)
+        self.splash.after(200, self._etapa_2_config_banco)
 
     def _etapa_2_config_banco(self):
-        self._atualizar(55, 'Verificando parâmetros de conexão local...')
+        self._atualizar(58, 'Verificando parâmetros de conexão com PostgreSQL...')
 
         arq_cfg = caminho_gravavel('config_banco.properties')
+
+        # Se for nova pasta/build sem config_banco.properties local, tenta importar automaticamente da pasta Atual da rede!
+        if not os.path.exists(arq_cfg):
+            cfg_rede = os.path.join(GerenciadorAtualizacao.PASTA_REDE_ATUAL, 'config_banco.properties')
+            try:
+                if os.path.exists(cfg_rede):
+                    shutil.copy2(cfg_rede, arq_cfg)
+            except Exception:
+                pass
+
         params = DatabaseConnection.carregar_parametros()
 
-        # Se o arquivo não existe ou nunca teve senha salva
         if not os.path.exists(arq_cfg) or not params.get('senha_db'):
             self._solicitar_configuracao_banco(
                 'Configuração Inicial Necessária',
@@ -139,12 +166,12 @@ class SplashView:
             )
             return
 
-        self.splash.after(250, self._etapa_3_testar_banco)
+        self.splash.after(200, self._etapa_3_testar_banco)
 
     def _etapa_3_testar_banco(self):
         params = DatabaseConnection.carregar_parametros()
         ip = params.get('ip_servidor', 'localhost')
-        self._atualizar(82, f'Conectando ao banco PostgreSQL ({ip})...')
+        self._atualizar(85, f'Conectando ao banco PostgreSQL ({ip})...')
 
         ok, msg = DatabaseConnection.testar_conexao(
             params['ip_servidor'],
@@ -161,8 +188,8 @@ class SplashView:
             )
             return
 
-        self._atualizar(100, ' Ambiente validado! Abrindo autenticação...')
-        self.splash.after(300, self._finalizar_com_sucesso)
+        self._atualizar(100, 'Ambiente validado! Abrindo autenticação...')
+        self.splash.after(250, self._finalizar_com_sucesso)
 
     def _solicitar_configuracao_banco(self, titulo: str, mensagem: str):
         self.splash.attributes('-topmost', False)
@@ -177,17 +204,15 @@ class SplashView:
 
         from views.form_config_banco_view import FormConfigBancoView
         tela_cfg = FormConfigBancoView(self.splash)
-        # Pausa até o técnico salvar ou fechar a janela de configuração
         self.splash.wait_window(tela_cfg.janela)
 
         if not self.splash.winfo_exists():
             return
 
         self.splash.attributes('-topmost', True)
-        # Revalida a conexão após fechar a janela de configuração
         self.splash.after(150, self._etapa_3_testar_banco)
 
     def _finalizar_com_sucesso(self):
         self.splash.destroy()
-        self.root.deiconify()  # Reexibe a janela principal
+        self.root.deiconify()
         self.ao_concluir_callback()

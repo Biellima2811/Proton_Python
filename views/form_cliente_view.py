@@ -324,7 +324,7 @@ class FormClienteView:
         tk.Label(self.aba_sgbd, text="Informações de Acesso ao Banco de Dados", font=("Segoe UI", 12, "bold"), bg="#ffffff", fg="#212529").grid(row=0, column=0, sticky='w', padx=20, pady=(15, 10))
 
         tk.Label(self.aba_sgbd, text='SGBD:', font=self.fonte_negrito, bg="#ffffff", fg=self.cinza_escuro).grid(row=1, column=0, sticky='w', padx=20, pady=(10, 2))
-        cb_sgbd = ttk.Combobox(self.aba_sgbd, textvariable=self.var_sgbd, values=['Firebird', 'SQL Server', 'SQL'], font=self.fonte_normal)
+        cb_sgbd = ttk.Combobox(self.aba_sgbd, textvariable=self.var_sgbd, values=['Firebird', 'MSSQL Server'], font=self.fonte_normal)
         cb_sgbd.grid(row=2, column=0, sticky='ew', padx=20, ipady=4)
 
         tk.Label(self.aba_sgbd, text='Versão:', font=self.fonte_negrito, bg="#ffffff", fg=self.cinza_escuro).grid(row=1, column=1, sticky='w', padx=20, pady=(10, 2))
